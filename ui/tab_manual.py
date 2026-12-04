@@ -1,16 +1,3 @@
-"""수동 IP 설정 탭.
-
-책임
-  - 어댑터 선택 + 활성/비활성 토글
-  - IP / 서브넷 / 게이트웨이 / DNS 입력 + 정적 적용
-  - DHCP 전환, 직전 변경 되돌리기
-  - 어댑터/설정 변화를 외부(프리셋 탭/편집 다이얼로그)에 알리는 옵저버
-
-하단 상태 줄은 작업 진행("정보 불러오는 중...")과 어댑터 상태("Up · DHCP",
-"Disabled — 어댑터 비활성화") 만 짧게 표시한다. IP 값 자체는 입력 필드와
-중복이므로 표기하지 않는다.
-"""
-
 from __future__ import annotations
 
 import threading
@@ -39,10 +26,6 @@ class ManualTab:
         self._build_ui(parent)
         self._load_adapters()
 
-    # ──────────────────────────────────────────
-    # 외부 옵저버 API
-    # ──────────────────────────────────────────
-
     def add_listener(self, fn: _AdapterListener) -> None:
         self._listeners.append(fn)
 
@@ -55,17 +38,12 @@ class ManualTab:
             except Exception:
                 pass
 
-    # ──────────────────────────────────────────
-    # UI 구성
-    # ──────────────────────────────────────────
-
     def _build_ui(self, parent: ttk.Frame):
         frame = ttk.Frame(parent, padding=(10, 10))
         frame.pack(fill=BOTH, expand=YES)
 
         vcmd = (self.window.register(self._validate_ip), "%P", "%S")
 
-        # ── 어댑터 선택 ─────────────────────────
         adpt_lf = ttk.LabelFrame(frame, text="네트워크 어댑터")
         adpt_lf.pack(fill=X, pady=(0, 8))
 
@@ -96,7 +74,6 @@ class ManualTab:
         )
         self.toggle_btn.pack(side=LEFT)
 
-        # ── IP 설정 ─────────────────────────────
         ip_lf = ttk.LabelFrame(frame, text="IP 설정")
         ip_lf.pack(fill=X, pady=(0, 8))
 
@@ -106,7 +83,6 @@ class ManualTab:
         self.subnet_entry  = self._make_entry(ip_inner, "서브넷 마스크",   vcmd)
         self.gateway_entry = self._make_entry(ip_inner, "기본 게이트웨이", vcmd)
 
-        # ── DNS 설정 ────────────────────────────
         dns_lf = ttk.LabelFrame(frame, text="DNS 설정")
         dns_lf.pack(fill=X, pady=(0, 8))
 
@@ -115,7 +91,6 @@ class ManualTab:
         self.dns_entry  = self._make_entry(dns_inner, "기본 DNS",   vcmd)
         self.dns2_entry = self._make_entry(dns_inner, "보조 DNS",   vcmd)
 
-        # ── 액션 버튼 ──────────────────────────
         btn_frame = ttk.Frame(frame)
         btn_frame.pack(fill=X, pady=(2, 0))
 
@@ -136,9 +111,6 @@ class ManualTab:
         )
         self.undo_btn.pack(side=LEFT)
 
-        # ── 상태 줄 ────────────────────────────
-        # 로드 중 / 어댑터 상태(Up·DHCP·APIPA) / 작업 결과 메시지를 한 줄로 표시.
-        # IP 값은 입력 필드와 중복이므로 여기엔 넣지 않는다.
         self.status_lbl = ttk.Label(frame, text="", style="Caption.TLabel")
         self.status_lbl.pack(fill=X, pady=(8, 0))
 
@@ -159,10 +131,6 @@ class ManualTab:
         entry.pack(side=RIGHT, fill=X, expand=YES)
         return entry
 
-    # ──────────────────────────────────────────
-    # 어댑터 로드 / 선택
-    # ──────────────────────────────────────────
-
     def _load_adapters(self):
         self._set_status("어댑터 목록 불러오는 중...")
         threading.Thread(target=self._load_adapters_thread, daemon=True).start()
@@ -176,7 +144,6 @@ class ManualTab:
         labels = [a.display_label for a in adapters]
         self.adpt_cbo.configure(values=labels)
         if labels:
-            # 새로고침 후에도 사용자가 보던 어댑터를 그대로 유지
             target_idx = 0
             if self.current_adapter:
                 for i, a in enumerate(adapters):
@@ -194,10 +161,6 @@ class ManualTab:
             return
         self._start_fetch(self._adapters[idx].name)
 
-    # ──────────────────────────────────────────
-    # IP 정보 조회 & UI 반영 (백그라운드)
-    # ──────────────────────────────────────────
-
     def _start_fetch(self, adapter_name: str):
         self.current_adapter = adapter_name
         self._set_status("정보 불러오는 중...")
@@ -210,6 +173,8 @@ class ManualTab:
         self.window.after(0, lambda: self._apply_detail(detail))
 
     def _apply_detail(self, detail: AdapterDetail):
+        if self.current_adapter and detail.info.name != self.current_adapter:
+            return
         self.current_detail = detail
         info = detail.info
         cfg = detail.config
@@ -241,7 +206,6 @@ class ManualTab:
                 e.configure(state=DISABLED)
             self._set_status(f"{info.status} — 어댑터 비활성화")
 
-        # 되돌리기 가능 여부
         history = preset.load_history()
         can_undo = any(
             e.get("adapter") == info.name and e.get("before") is not None
@@ -259,10 +223,6 @@ class ManualTab:
         if self.current_detail and self.current_detail.config:
             return self.current_detail.config
         return None
-
-    # ──────────────────────────────────────────
-    # 이벤트 — 토글 / 적용 / DHCP / 되돌리기
-    # ──────────────────────────────────────────
 
     def _on_toggle(self):
         if not self.current_adapter:
@@ -289,7 +249,6 @@ class ManualTab:
         self.toggle_var.set(not attempted)
 
     def _collect_input(self) -> Optional[dict]:
-        """입력 필드를 읽어 검증 후 dict 반환. 실패 시 None + 메시지박스."""
         ip      = self.ip_entry.get().strip()
         subnet  = self.subnet_entry.get().strip()
         gateway = self.gateway_entry.get().strip()
@@ -351,26 +310,23 @@ class ManualTab:
     def _apply_static_thread(
         self, adapter: str, data: dict, before: Optional[IPConfig]
     ):
-        # 변경하려는 IP 가 이미 응답하는지(IP 충돌) ping 1회로 사전 감지.
-        # 같은 IP 로 재적용하는 경우(before.ip == data["ip"])는 의미가 없으므로 건너뜀.
         if before is None or before.ip != data["ip"]:
-            if network.is_ip_in_use(data["ip"], timeout_ms=400):
+            # 로컬 다른 인터페이스 소유 IP는 ping이 자기 자신에 응답하므로 원격 충돌 경고를 생략
+            local_conflicts = network.find_local_ip_conflicts(data["ip"], adapter)
+            if not local_conflicts and network.is_ip_in_use(data["ip"], timeout_ms=400):
                 proceed = {"v": False}
+                done = threading.Event()
                 def ask():
-                    ans = Messagebox.yesno(
-                        f"{data['ip']} 가 이미 네트워크에서 응답합니다.\n"
-                        "그래도 적용하시겠습니까?", "IP 충돌 경고",
-                    )
-                    proceed["v"] = str(ans).strip().lower() in ("yes", "예", "y")
+                    try:
+                        ans = Messagebox.yesno(
+                            f"{data['ip']} 가 이미 네트워크에서 응답합니다.\n"
+                            "그래도 적용하시겠습니까?", "IP 충돌 경고",
+                        )
+                        proceed["v"] = str(ans).strip().lower() in ("yes", "예", "y")
+                    finally:
+                        done.set()
                 self.window.after(0, ask)
-                # 사용자의 응답을 폴링으로 대기 — Messagebox 가 modal 이라 다른 동기화 수단 사용 시
-                # 데드락 위험이 있어 단순 폴링이 가장 안전.
-                import time
-                t0 = time.time()
-                while time.time() - t0 < 60:
-                    if proceed["v"]:
-                        break
-                    time.sleep(0.1)
+                done.wait(timeout=60)
                 if not proceed["v"]:
                     self.window.after(0, lambda: self._set_status("취소되었습니다."))
                     return
@@ -389,7 +345,8 @@ class ManualTab:
                     "is_dhcp": False,
                 },
             })
-            self.window.after(0, lambda: self._set_status("IP 설정이 적용되었습니다."))
+            status_text = f"IP 설정이 적용되었습니다. ({msg})" if msg else "IP 설정이 적용되었습니다."
+            self.window.after(0, lambda: self._set_status(status_text))
             self.window.after(150, self.refresh)
         else:
             self.window.after(
@@ -418,9 +375,7 @@ class ManualTab:
                 "after": {"is_dhcp": True},
             })
             self.window.after(0, lambda: self._set_status("DHCP가 적용되었습니다. (IP 협상 대기 중...)"))
-            # Restart-NetAdapter 직후엔 어댑터가 막 일어난 상태라 DHCP 응답이 아직
-            # 안 왔을 수 있다. 1차 1.2s 후 갱신, 2차 3s 후 한 번 더 — 그래도 IP 가
-            # 안 들어오면 사용자 환경에 DHCP 서버가 없을 가능성이 크다.
+            # 어댑터 재시작 직후 DHCP 응답 지연을 고려해 2단계로 재조회
             self.window.after(1200, self.refresh)
             self.window.after(3000, self.refresh)
         else:
@@ -452,17 +407,14 @@ class ManualTab:
                     adapter, before.ip, before.subnet, before.gateway, list(before.dns)
                 )
             if ok:
-                self.window.after(0, lambda: self._set_status("이전 설정으로 복원됨"))
+                status_text = f"이전 설정으로 복원됨 ({msg})" if msg else "이전 설정으로 복원됨"
+                self.window.after(0, lambda: self._set_status(status_text))
                 self.window.after(150, self.refresh)
             else:
                 self.window.after(
                     0, lambda: Messagebox.show_error(f"되돌리기 실패:\n{msg}", "오류")
                 )
         threading.Thread(target=worker, daemon=True).start()
-
-    # ──────────────────────────────────────────
-    # 외부에서 호출 (프리셋 탭 / 트레이 메뉴)
-    # ──────────────────────────────────────────
 
     def apply_from_preset(
         self, ip: str, subnet: str, gateway: str, dns: str | list[str]
@@ -482,20 +434,12 @@ class ManualTab:
             daemon=True,
         ).start()
 
-    # ──────────────────────────────────────────
-    # 유틸
-    # ──────────────────────────────────────────
-
     def _set_status(self, text: str):
         self.status_lbl.configure(text=text)
 
     @staticmethod
     def _validate_ip(value: str, char: str) -> bool:
-        """변경 후 전체 값(`%P`) 만으로 검증.
-
-        한 글자(`%S`) 단위로 검사하면 `entry.insert(0, "192.168.1.100")` 같은
-        멀티 문자 삽입이 통째로 거부되어 필드가 비는 부작용이 있다(붙여넣기·자동 채움도 동일).
-        """
+        # 멀티 문자 삽입/붙여넣기 허용을 위해 변경 후 전체 값(%P) 기준으로 검증
         if not value:
             return True
         parts = value.split(".")

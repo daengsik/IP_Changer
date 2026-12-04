@@ -1,12 +1,3 @@
-"""네트워크 조회/변경 — 영구 PowerShell 세션 기반.
-
-설계
-  - 조회/변경을 모두 1개의 영구 PowerShell 프로세스로 처리. netsh 호출을 없애
-    변경 1회당 0.3~0.6s → 0.08~0.15s 수준으로 단축된다.
-  - 변경 함수는 (성공여부, 사용자메시지) 튜플 반환. 호출 측이 직전 IPConfig 를
-    별도로 받아 히스토리에 기록한다 → 되돌리기 구현 단순화.
-"""
-
 import base64
 import ipaddress
 import json
@@ -16,18 +7,8 @@ from dataclasses import dataclass, field, asdict
 from typing import Optional
 
 
-# ──────────────────────────────────────────────
-# PowerShell 영구 세션
-# ──────────────────────────────────────────────
-
 class PowerShellSession:
-    """단일 PowerShell 프로세스를 유지하며 stdin/stdout 파이프로 명령을 재사용.
-
-    콜드 스타트 1~2s 는 최초 1회로 한정되고, 이후 명령은 ~30~80ms 이내에 반환된다.
-    """
-
     _SENTINEL = "<<<PS_SESSION_DONE_A7F2>>>"
-    _ERR_SENTINEL = "<<<PS_SESSION_ERR_A7F2>>>"
 
     def __init__(self):
         self._proc = subprocess.Popen(
@@ -38,14 +19,9 @@ class PowerShellSession:
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
         self._lock = threading.Lock()
-
-        # stderr 누적으로 stdout 파이프가 블록되는 사고 방지용 드레인 스레드.
+        # stderr 파이프 누적 블록 방지용 드레인 스레드
         threading.Thread(target=self._drain_stderr, daemon=True).start()
-
-        # 인코딩 핸드셰이크 — 한글 어댑터 이름을 안전하게 다루기 위한 필수 준비.
-        # 첫 줄(InputEncoding=UTF-8) 자체는 ASCII 만 쓰므로 기본 CP949 로도 정상 디코딩되며,
-        # 이후 들어오는 한글 포함 명령부터 UTF-8 로 해석된다. OutputEncoding 두 곳을 모두
-        # UTF-8 로 맞춰야 stdout/파이프에서 한글이 깨지지 않는다.
+        # 한글 어댑터명 깨짐 방지를 위해 UTF-8 입출력 인코딩을 선행 설정
         self._send_raw(
             "[Console]::InputEncoding  = [System.Text.Encoding]::UTF8\n"
             "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n"
@@ -107,7 +83,6 @@ def _get_session() -> PowerShellSession:
 
 
 def _run_ps(command: str) -> str:
-    """세션이 비정상 종료되었을 때 1회만 자동 재시작 후 재시도."""
     global _session
     try:
         return _get_session().run(command)
@@ -118,26 +93,23 @@ def _run_ps(command: str) -> str:
 
 
 def warmup_session_async() -> None:
-    """앱 기동과 동시에 PowerShell 콜드 스타트를 백그라운드로 숨긴다."""
     threading.Thread(target=_get_session, daemon=True).start()
 
 
-# ──────────────────────────────────────────────
-# 보조 유틸
-# ──────────────────────────────────────────────
+def close_session() -> None:
+    global _session
+    with _session_lock:
+        if _session is not None:
+            _session.close()
+            _session = None
+
 
 def _ps_str(s: str) -> str:
-    """PowerShell 작은따옴표 문자열용 이스케이프 (ASCII 입력 전용)."""
     return s.replace("'", "''")
 
 
 def _ps_b64_str(s: str) -> str:
-    """한글/유니코드를 PowerShell 명령에 안전하게 박아 넣는다.
-
-    명령 텍스트는 ASCII Base64 만 들어가므로 stdin 인코딩 영향이 없다.
-    PowerShell 안에서 UTF-8 바이트로 역디코딩되어 원래 문자열이 복원된다.
-    반환값은 단일 식이므로 `-Name {expr}` 또는 `$n = {expr}` 로 곧장 사용.
-    """
+    # Base64 인코딩으로 한글/공백 어댑터명의 stdin 인코딩 손실 방지
     b64 = base64.b64encode(s.encode("utf-8")).decode("ascii")
     return f"([System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{b64}')))"
 
@@ -150,11 +122,6 @@ def prefix_to_subnet(prefix_length: int) -> str:
 
 
 def subnet_to_prefix(subnet: str) -> int:
-    """도트 표기 마스크(예: 255.255.255.0)를 CIDR 비트수로 변환.
-
-    비정상(비연속 1비트) 마스크도 비트수만 세어 반환한다 — UI 가 잘못된 입력을
-    이미 막고 있어 여기서 추가 검증할 필요가 없다.
-    """
     try:
         parts = [int(x) for x in subnet.strip().split(".")]
         if len(parts) != 4 or any(not (0 <= p <= 255) for p in parts):
@@ -174,7 +141,6 @@ def is_valid_ip(value: str) -> bool:
 
 
 def is_valid_subnet(value: str) -> bool:
-    """올바른 서브넷 마스크인지(연속된 1비트) 검사."""
     if not is_valid_ip(value):
         return False
     parts = [int(x) for x in value.split(".")]
@@ -184,7 +150,6 @@ def is_valid_subnet(value: str) -> bool:
 
 
 def is_same_subnet(ip: str, gw: str, subnet: str) -> bool:
-    """ip 와 gw 가 동일 서브넷에 속하는지 검사. 입력이 잘못되면 False."""
     try:
         prefix = subnet_to_prefix(subnet)
         net = ipaddress.IPv4Network(f"{ip}/{prefix}", strict=False)
@@ -193,17 +158,13 @@ def is_same_subnet(ip: str, gw: str, subnet: str) -> bool:
         return False
 
 
-# ──────────────────────────────────────────────
-# 데이터 모델
-# ──────────────────────────────────────────────
-
 @dataclass
 class AdapterInfo:
     name: str
     description: str = ""
-    status: str = "Unknown"          # "Up" | "Disabled" | "Disconnected" | "Unknown"
+    status: str = "Unknown"
     mac_address: str = ""
-    link_speed: str = ""             # "1 Gbps" 등 사람이 읽기 좋은 문자열 그대로
+    link_speed: str = ""
 
     @property
     def display_label(self) -> str:
@@ -219,7 +180,7 @@ class IPConfig:
     gateway: str = ""
     dns: list[str] = field(default_factory=list)
     is_dhcp: bool = False
-    is_apipa: bool = False     # 169.254.x.x 자가 할당 주소 — 외부 통신 불가 표시
+    is_apipa: bool = False
 
     @property
     def primary_dns(self) -> str:
@@ -233,15 +194,10 @@ class IPConfig:
 @dataclass
 class AdapterDetail:
     info: AdapterInfo
-    config: Optional[IPConfig] = None     # Disabled 어댑터는 None
+    config: Optional[IPConfig] = None
 
-
-# ──────────────────────────────────────────────
-# 조회
-# ──────────────────────────────────────────────
 
 def _format_link_speed(raw: object) -> str:
-    # PowerShell LinkSpeed 는 보통 '1 Gbps' / '100 Mbps' 같은 문자열로 이미 가공돼 있다.
     if raw is None or raw == "":
         return ""
     return str(raw)
@@ -278,7 +234,6 @@ def _parse_detail(raw: dict) -> AdapterDetail:
 
 
 def get_adapters() -> list[AdapterInfo]:
-    """시스템의 모든 네트워크 어댑터 목록(이름·설명·상태·MAC·속도)."""
     output = _run_ps(
         "Get-NetAdapter | Select-Object Name,InterfaceDescription,Status,"
         "MacAddress,LinkSpeed | ConvertTo-Json -Compress"
@@ -304,17 +259,26 @@ def get_adapters() -> list[AdapterInfo]:
 
 
 def get_adapter_detail(adapter_name: str) -> AdapterDetail:
-    """어댑터 정보(설명/MAC/속도/상태) + IP 구성을 PowerShell 1회 호출로 동시 반환."""
     ps_cmd = f"""
 $n     = {_ps_b64_str(adapter_name)}
 $adpt  = Get-NetAdapter -Name $n -ErrorAction SilentlyContinue
 $addrs = @(Get-NetIPAddress -InterfaceAlias $n -AddressFamily IPv4 -ErrorAction SilentlyContinue)
-# 비-APIPA(정상 라우팅 가능) IP 를 우선, 없으면 APIPA 라도 — 사용자가 현재 상태를 볼 수 있게
 $addr  = $addrs | Where-Object {{ $_.IPAddress -notlike '169.254.*' }} | Select-Object -First 1
+if (-not $addr) {{
+    $pAddrs = @(Get-NetIPAddress -InterfaceAlias $n -AddressFamily IPv4 -PolicyStore PersistentStore -ErrorAction SilentlyContinue)
+    $addr = $pAddrs | Where-Object {{ $_.IPAddress -notlike '169.254.*' }} | Select-Object -First 1
+}}
 if (-not $addr) {{ $addr = $addrs | Select-Object -First 1 }}
 $isApipa = if ($addr) {{ $addr.IPAddress -like '169.254.*' }} else {{ $false }}
-$gw    = (Get-NetIPConfiguration -InterfaceAlias $n -ErrorAction SilentlyContinue).IPv4DefaultGateway
+$gwObj = (Get-NetIPConfiguration -InterfaceAlias $n -ErrorAction SilentlyContinue).IPv4DefaultGateway | Select-Object -First 1
+$gw = if ($gwObj) {{ $gwObj.NextHop }} else {{ '' }}
+if (-not $gw) {{
+    $pGw = Get-NetRoute -InterfaceAlias $n -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -PolicyStore PersistentStore -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($pGw) {{ $gw = $pGw.NextHop }}
+}}
 $dns   = (Get-DnsClientServerAddress -InterfaceAlias $n -AddressFamily IPv4 -ErrorAction SilentlyContinue).ServerAddresses
+$ipIf  = Get-NetIPInterface -InterfaceAlias $n -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1
+$isDhcp = if ($ipIf) {{ $ipIf.Dhcp -eq 'Enabled' }} elseif ($addr) {{ $addr.PrefixOrigin -eq 'Dhcp' }} else {{ $false }}
 [PSCustomObject]@{{
     Name         = if ($adpt) {{ $adpt.Name }}                          else {{ $n }}
     Description  = if ($adpt) {{ $adpt.InterfaceDescription }}          else {{ '' }}
@@ -323,9 +287,9 @@ $dns   = (Get-DnsClientServerAddress -InterfaceAlias $n -AddressFamily IPv4 -Err
     LinkSpeed    = if ($adpt) {{ $adpt.LinkSpeed }}                     else {{ '' }}
     IP           = if ($addr) {{ $addr.IPAddress }}                     else {{ '' }}
     PrefixLength = if ($addr) {{ [int]$addr.PrefixLength }}             else {{ 24 }}
-    Gateway      = if ($gw)   {{ $gw.NextHop }}                         else {{ '' }}
+    Gateway      = $gw
     DNS          = if ($dns)  {{ @($dns) }}                             else {{ @() }}
-    DHCP         = if ($addr) {{ $addr.PrefixOrigin -eq 'Dhcp' }}       else {{ $false }}
+    DHCP         = $isDhcp
     IsApipa      = $isApipa
 }} | ConvertTo-Json -Compress
 """
@@ -338,12 +302,37 @@ $dns   = (Get-DnsClientServerAddress -InterfaceAlias $n -AddressFamily IPv4 -Err
         return AdapterDetail(info=AdapterInfo(name=adapter_name))
 
 
-# ──────────────────────────────────────────────
-# 변경 — 모두 PowerShell 영구 세션 안에서 처리
-# ──────────────────────────────────────────────
-
-def _ps_bool(b: bool) -> str:
-    return "$true" if b else "$false"
+def find_local_ip_conflicts(ip: str, exclude_adapter: str = "") -> list[str]:
+    cmd = f"""
+$ip = '{_ps_str(ip)}'
+$ex = {_ps_b64_str(exclude_adapter)}
+$exIdx = $null
+if ($ex) {{
+    $a = Get-NetAdapter -Name $ex -ErrorAction SilentlyContinue
+    if ($a) {{ $exIdx = $a.ifIndex }}
+}}
+$names = @()
+foreach ($store in @('ActiveStore', 'PersistentStore')) {{
+    $hits = @(Get-NetIPAddress -AddressFamily IPv4 -IPAddress $ip -PolicyStore $store -ErrorAction SilentlyContinue)
+    foreach ($h in $hits) {{
+        if ($null -ne $exIdx -and $h.InterfaceIndex -eq $exIdx) {{ continue }}
+        if ($ex -and $h.InterfaceAlias -eq $ex) {{ continue }}
+        $label = if ($h.InterfaceAlias) {{ $h.InterfaceAlias }} else {{ "ifIndex:$($h.InterfaceIndex)" }}
+        if ($names -notcontains $label) {{ $names += $label }}
+    }}
+}}
+if ($names.Count -gt 0) {{ @($names) | ConvertTo-Json -Compress }} else {{ '[]' }}
+"""
+    output = _run_ps(cmd).strip()
+    if not output:
+        return []
+    try:
+        data = json.loads(output)
+        if isinstance(data, str):
+            return [data] if data else []
+        return [str(x) for x in data if x]
+    except (json.JSONDecodeError, TypeError):
+        return []
 
 
 def enable_adapter(adapter_name: str) -> tuple[bool, str]:
@@ -353,11 +342,13 @@ try {{
     Enable-NetAdapter -Name $n -Confirm:$false -ErrorAction Stop
     Write-Output 'OK'
 }} catch {{
-    Write-Output ('ERR: ' + $_.Exception.Message)
+    $m = ($_.Exception.Message -replace '\\r?\\n', ' ').Trim()
+    Write-Output ('ERR: ' + $m)
 }}
 """
-    out = _run_ps(cmd).strip()
-    return (out == "OK"), ("" if out == "OK" else out.removeprefix("ERR: "))
+    out = _run_ps(cmd).strip().splitlines()
+    last = out[-1] if out else ""
+    return (last == "OK"), ("" if last == "OK" else last.removeprefix("ERR: "))
 
 
 def disable_adapter(adapter_name: str) -> tuple[bool, str]:
@@ -367,11 +358,13 @@ try {{
     Disable-NetAdapter -Name $n -Confirm:$false -ErrorAction Stop
     Write-Output 'OK'
 }} catch {{
-    Write-Output ('ERR: ' + $_.Exception.Message)
+    $m = ($_.Exception.Message -replace '\\r?\\n', ' ').Trim()
+    Write-Output ('ERR: ' + $m)
 }}
 """
-    out = _run_ps(cmd).strip()
-    return (out == "OK"), ("" if out == "OK" else out.removeprefix("ERR: "))
+    out = _run_ps(cmd).strip().splitlines()
+    last = out[-1] if out else ""
+    return (last == "OK"), ("" if last == "OK" else last.removeprefix("ERR: "))
 
 
 def apply_static_ipv4(
@@ -381,78 +374,124 @@ def apply_static_ipv4(
     gateway: str,
     dns_list: list[str],
 ) -> tuple[bool, str]:
-    """정적 IPv4 + DNS 를 1회 PowerShell 호출로 적용.
-
-    기존 IP/라우트를 정리하고 새 값을 설정한다. dns_list 가 비어 있으면 DNS 는 건드리지 않는다.
-    """
     prefix = subnet_to_prefix(subnet)
-    # IP/게이트웨이/DNS 는 ASCII 만 들어오므로 단순 작은따옴표 이스케이프로 충분.
     dns_ps = ",".join(f"'{_ps_str(d)}'" for d in dns_list if d.strip())
     set_dns_block = (
-        f"Set-DnsClientServerAddress -InterfaceAlias $n -ServerAddresses @({dns_ps}) -ErrorAction Stop"
-        if dns_ps else
-        "# DNS 미지정 — 기존 값 유지"
+        f"Set-DnsClientServerAddress -InterfaceIndex $ifIdx -ServerAddresses @({dns_ps}) -ErrorAction Stop"
+        if dns_ps else ""
     )
     gw_block = (
         f"-DefaultGateway '{_ps_str(gateway)}' "
         if gateway.strip() else ""
     )
+    # 다른 인터페이스의 ActiveStore/PersistentStore/레지스트리에 남은 중복 IP를 선제 제거해 Instance already exists 방지
     cmd = f"""
 $n = {_ps_b64_str(adapter_name)}
+$ip = '{_ps_str(ip)}'
 try {{
-    if ((Get-NetAdapter -Name $n -ErrorAction Stop).Status -eq 'Disabled') {{
+    $adpt = Get-NetAdapter -Name $n -ErrorAction Stop
+    if ($adpt.Status -eq 'Disabled') {{
         Enable-NetAdapter -Name $n -Confirm:$false -ErrorAction Stop
         Start-Sleep -Milliseconds 250
+        $adpt = Get-NetAdapter -Name $n -ErrorAction Stop
     }}
-    Set-NetIPInterface -InterfaceAlias $n -Dhcp Disabled -ErrorAction SilentlyContinue
-    Remove-NetIPAddress -InterfaceAlias $n -AddressFamily IPv4 -Confirm:$false -ErrorAction SilentlyContinue
-    Remove-NetRoute -InterfaceAlias $n -AddressFamily IPv4 -Confirm:$false -ErrorAction SilentlyContinue
-    New-NetIPAddress -InterfaceAlias $n -IPAddress '{_ps_str(ip)}' -PrefixLength {prefix} {gw_block}-ErrorAction Stop | Out-Null
+    $ifIdx = $adpt.ifIndex
+    $targetGuid = $adpt.InterfaceGuid
+    $moved = @()
+    foreach ($store in @('ActiveStore', 'PersistentStore')) {{
+        $dups = @(Get-NetIPAddress -AddressFamily IPv4 -IPAddress $ip -PolicyStore $store -ErrorAction SilentlyContinue | Where-Object {{ $_.InterfaceIndex -ne $ifIdx }})
+        foreach ($d in $dups) {{
+            if ($d.InterfaceAlias -and ($moved -notcontains $d.InterfaceAlias)) {{
+                $moved += $d.InterfaceAlias
+            }}
+            Remove-NetIPAddress -InterfaceIndex $d.InterfaceIndex -IPAddress $ip -AddressFamily IPv4 -PolicyStore $store -Confirm:$false -ErrorAction SilentlyContinue
+        }}
+    }}
+    $regBase = 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces'
+    if (Test-Path $regBase) {{
+        Get-ChildItem $regBase -ErrorAction SilentlyContinue | ForEach-Object {{
+            if ($_.PSChildName -ine $targetGuid) {{
+                $p = Get-ItemProperty -Path $_.PSPath -ErrorAction SilentlyContinue
+                if ($p -and $p.EnableDHCP -eq 0 -and $p.IPAddress) {{
+                    $ips = @($p.IPAddress)
+                    if ($ips -contains $ip) {{
+                        $masks = @($p.SubnetMask)
+                        $restIps = @()
+                        $restMasks = @()
+                        for ($i = 0; $i -lt $ips.Count; $i++) {{
+                            if ($ips[$i] -ne $ip) {{
+                                $restIps += $ips[$i]
+                                if ($i -lt $masks.Count) {{ $restMasks += $masks[$i] }}
+                            }}
+                        }}
+                        if ($restIps.Count -eq 0) {{
+                            Set-ItemProperty -Path $_.PSPath -Name EnableDHCP -Value 1 -ErrorAction SilentlyContinue
+                            Set-ItemProperty -Path $_.PSPath -Name IPAddress -Value ([string[]]@()) -ErrorAction SilentlyContinue
+                            Set-ItemProperty -Path $_.PSPath -Name SubnetMask -Value ([string[]]@()) -ErrorAction SilentlyContinue
+                            Set-ItemProperty -Path $_.PSPath -Name DefaultGateway -Value ([string[]]@()) -ErrorAction SilentlyContinue
+                        }} else {{
+                            Set-ItemProperty -Path $_.PSPath -Name IPAddress -Value ([string[]]$restIps) -ErrorAction SilentlyContinue
+                            if ($restMasks.Count -eq $restIps.Count) {{
+                                Set-ItemProperty -Path $_.PSPath -Name SubnetMask -Value ([string[]]$restMasks) -ErrorAction SilentlyContinue
+                            }}
+                        }}
+                        if ($moved.Count -eq 0) {{ $moved += '미연결 어댑터' }}
+                    }}
+                }}
+            }}
+        }}
+    }}
+    Set-NetIPInterface -InterfaceIndex $ifIdx -AddressFamily IPv4 -Dhcp Disabled -ErrorAction SilentlyContinue
+    Set-NetIPInterface -InterfaceIndex $ifIdx -AddressFamily IPv4 -Dhcp Disabled -PolicyStore PersistentStore -ErrorAction SilentlyContinue
+    if ($adpt.Status -ne 'Up' -and $targetGuid -and (Test-Path "$regBase\\$targetGuid")) {{
+        Set-ItemProperty -Path "$regBase\\$targetGuid" -Name EnableDHCP -Value 0 -ErrorAction SilentlyContinue
+    }}
+    foreach ($store in @('ActiveStore', 'PersistentStore')) {{
+        Remove-NetIPAddress -InterfaceIndex $ifIdx -AddressFamily IPv4 -PolicyStore $store -Confirm:$false -ErrorAction SilentlyContinue
+        Remove-NetRoute -InterfaceIndex $ifIdx -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -PolicyStore $store -Confirm:$false -ErrorAction SilentlyContinue
+    }}
+    if ($moved.Count -gt 0) {{ Start-Sleep -Milliseconds 150 }}
+    New-NetIPAddress -InterfaceIndex $ifIdx -AddressFamily IPv4 -IPAddress $ip -PrefixLength {prefix} {gw_block}-ErrorAction Stop | Out-Null
     {set_dns_block}
-    Write-Output 'OK'
+    if ($moved.Count -gt 0) {{
+        Write-Output ('OK_MOVED: ' + ($moved -join ', '))
+    }} else {{
+        Write-Output 'OK'
+    }}
 }} catch {{
-    Write-Output ('ERR: ' + $_.Exception.Message)
+    $m = ($_.Exception.Message -replace '\\r?\\n', ' ').Trim()
+    Write-Output ('ERR: ' + $m)
 }}
 """
     out = _run_ps(cmd).strip().splitlines()
     last = out[-1] if out else ""
     if last == "OK":
         return True, ""
+    if last.startswith("OK_MOVED: "):
+        return True, f"중복 IP 해제됨 ({last.removeprefix('OK_MOVED: ')})"
     return False, last.removeprefix("ERR: ") or "알 수 없는 오류"
 
 
 def apply_dhcp(adapter_name: str) -> tuple[bool, str]:
-    """IP/DNS 를 DHCP 로 전환하고 DHCP 재협상을 강제로 트리거.
-
-    순서가 매우 중요하다 — MS 문서 명시:
-      Set-NetIPInterface -Dhcp Enabled 는 어댑터에 정적 IP 가 박혀 있으면
-      DHCP 활성 플래그만 켤 뿐 기존 정적 IP 를 자동 제거하지 않는다.
-      → 정적 IP/라우트를 **먼저** 제거하고, 그 다음에 DHCP 를 활성화해야 한다.
-
-    재협상은 `ipconfig /renew` 대신 `Restart-NetAdapter` 를 쓴다 — PowerShell
-    → native exe 의 인자 처리에서 공백/한글 어댑터명(`이더넷 3`)이 분해되어
-    /renew 가 실패하는 사례를 회피하기 위함. 어댑터 재시작은 잠깐의 네트워크
-    단절을 만들지만 DHCP discover 를 가장 확실하게 트리거한다.
-    """
+    # 정적 IP/라우트를 ActiveStore/PersistentStore에서 먼저 제거해야 Set-NetIPInterface -Dhcp Enabled가 충돌하지 않음
     cmd = f"""
 $n = {_ps_b64_str(adapter_name)}
 try {{
     Enable-NetAdapter -Name $n -Confirm:$false -ErrorAction SilentlyContinue
-
-    # 1) 정적 IP/라우트 제거 — Set-NetIPInterface 보다 반드시 먼저
-    Remove-NetIPAddress -InterfaceAlias $n -AddressFamily IPv4 -Confirm:$false -ErrorAction SilentlyContinue
-    Remove-NetRoute -InterfaceAlias $n -AddressFamily IPv4 -Confirm:$false -ErrorAction SilentlyContinue
-
-    # 2) DHCP 모드 활성 + DNS 자동
-    Set-NetIPInterface -InterfaceAlias $n -Dhcp Enabled -ErrorAction Stop
-    Set-DnsClientServerAddress -InterfaceAlias $n -ResetServerAddresses -ErrorAction SilentlyContinue
-
-    # 3) DHCP discover 트리거 — 어댑터 재시작이 가장 확실
+    $adpt = Get-NetAdapter -Name $n -ErrorAction Stop
+    $ifIdx = $adpt.ifIndex
+    foreach ($store in @('ActiveStore', 'PersistentStore')) {{
+        Remove-NetIPAddress -InterfaceIndex $ifIdx -AddressFamily IPv4 -PolicyStore $store -Confirm:$false -ErrorAction SilentlyContinue
+        Remove-NetRoute -InterfaceIndex $ifIdx -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -PolicyStore $store -Confirm:$false -ErrorAction SilentlyContinue
+    }}
+    Set-NetIPInterface -InterfaceIndex $ifIdx -AddressFamily IPv4 -Dhcp Enabled -ErrorAction Stop
+    Set-DnsClientServerAddress -InterfaceIndex $ifIdx -ResetServerAddresses -ErrorAction SilentlyContinue
     Restart-NetAdapter -Name $n -Confirm:$false -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 800
     Write-Output 'OK'
 }} catch {{
-    Write-Output ('ERR: ' + $_.Exception.Message)
+    $m = ($_.Exception.Message -replace '\\r?\\n', ' ').Trim()
+    Write-Output ('ERR: ' + $m)
 }}
 """
     out = _run_ps(cmd).strip().splitlines()
@@ -462,27 +501,23 @@ try {{
     return False, last.removeprefix("ERR: ") or "알 수 없는 오류"
 
 
-# ──────────────────────────────────────────────
-# 안전성 — IP 충돌 사전 감지
-# ──────────────────────────────────────────────
-
 def is_ip_in_use(ip: str, timeout_ms: int = 500) -> bool:
-    """ping 1회로 해당 IP 가 이미 응답하는지 빠르게 확인.
-
-    ICMP 가 차단된 환경에서는 미사용(False)으로 보일 수 있는 휴리스틱이다.
-    """
-    cmd = (
-        f"$r = Test-Connection -ComputerName '{_ps_str(ip)}' -Count 1 "
-        f"-TimeoutSeconds {max(1, timeout_ms // 1000) or 1} "
-        f"-Quiet -ErrorAction SilentlyContinue; if ($r) {{ 'YES' }} else {{ 'NO' }}"
-    )
+    # PowerShell 5.1의 Test-Connection은 -TimeoutSeconds 미지원이므로 .NET Ping 사용
+    ms = max(100, int(timeout_ms))
+    cmd = f"""
+$p = New-Object System.Net.NetworkInformation.Ping
+try {{
+    $r = $p.Send('{_ps_str(ip)}', {ms})
+    if ($r.Status -eq 'Success') {{ 'YES' }} else {{ 'NO' }}
+}} catch {{
+    'NO'
+}} finally {{
+    $p.Dispose()
+}}
+"""
     out = _run_ps(cmd).strip().splitlines()
     return any(line.strip() == "YES" for line in out)
 
-
-# ──────────────────────────────────────────────
-# 직렬화 헬퍼 — 히스토리/되돌리기용
-# ──────────────────────────────────────────────
 
 def ipconfig_to_dict(cfg: Optional[IPConfig]) -> Optional[dict]:
     return asdict(cfg) if cfg else None

@@ -1,14 +1,3 @@
-"""프리셋 편집 다이얼로그.
-
-동작 원칙
-  - 진입 시 저장된 12개 프리셋 값을 그대로 입력 필드에 채워 보여 준다.
-  - 빈 프리셋(이름/IP/서브넷/GW/DNS 모두 공란)도 저장 가능.
-  - 값이 채워진 행은 형식만 엄격 검증.
-  - 손댄 행은 라벨에 ● 표시. 변경된 상태로 취소 시 확인 다이얼로그.
-  - "현재값 채우기" 로 어댑터의 현재 IP/서브넷/GW/DNS 를 1행에 일괄 삽입.
-  - MouseWheel 글로벌 바인딩은 다이얼로그 destroy 시 반드시 해제.
-"""
-
 from __future__ import annotations
 
 from typing import Optional
@@ -48,7 +37,6 @@ class PresetEditDialog:
         self._current_adapter = current_adapter
         self._current_config = current_config
 
-        # 가로 고정/세로 가변 — 폼 길이는 12개 행이라 늘어날 여지가 있다.
         self.top.resizable(False, True)
 
         self._row_entries: list[dict[str, ttk.Entry]] = []
@@ -66,12 +54,7 @@ class PresetEditDialog:
         self.top.protocol("WM_DELETE_WINDOW", self._on_cancel)
         self.top.bind("<Destroy>", lambda e: self._unbind_mousewheel())
 
-    # ──────────────────────────────────────────
-    # 자연 크기 계산
-    # ──────────────────────────────────────────
-
     def _autosize(self):
-        """자연 크기를 계산하되 화면 85% 를 넘지 않게 캡, 화면 중앙에 배치."""
         self.top.update_idletasks()
         req_w = self.top.winfo_reqwidth()
         req_h = self.top.winfo_reqheight()
@@ -83,14 +66,9 @@ class PresetEditDialog:
         y = max(0, (screen_h - h) // 2)
         self.top.geometry(f"{w}x{h}+{x}+{y}")
 
-    # ──────────────────────────────────────────
-    # UI
-    # ──────────────────────────────────────────
-
     def _build_ui(self):
         vcmd = (self.top.register(self._validate_ip), "%P", "%S")
 
-        # ── 상단: 현재 어댑터 요약 ───────────────
         head = ttk.Frame(self.top, padding=(10, 8, 10, 4))
         head.pack(fill=X)
         head.columnconfigure(1, weight=1)
@@ -117,7 +95,6 @@ class PresetEditDialog:
 
         ttk.Separator(self.top).pack(fill=X)
 
-        # ── 스크롤 영역 ─────────────────────────
         container = ttk.Frame(self.top)
         container.pack(fill=BOTH, expand=YES, padx=8, pady=(8, 0))
 
@@ -140,8 +117,7 @@ class PresetEditDialog:
             lambda e: canvas.itemconfig(frame_id, width=e.width),
         )
 
-        # MouseWheel: 커서가 다이얼로그 안에 있을 때만 동작하도록 enter/leave 로 토글.
-        # bind_all 은 전역이라 누수되면 메인 창의 다른 스크롤도 흔들리므로 destroy 시 해제 보장.
+        # bind_all 전역 바인딩 누수 방지를 위해 enter/leave 및 destroy에서 해제
         def _wheel(ev):
             canvas.yview_scroll(int(-1 * (ev.delta / 120)), "units")
         def _on_enter(_e):
@@ -152,12 +128,10 @@ class PresetEditDialog:
         canvas.bind("<Enter>", _on_enter)
         canvas.bind("<Leave>", _on_leave)
 
-        # ── 12개 프리셋 폼 ─────────────────────
         for i in range(12):
             grp = ttk.LabelFrame(self._scroll_frame, text=f"프리셋 {i + 1}")
             grp.pack(fill=X, padx=6, pady=4)
 
-            # 헤더 라벨(변경 표시 ●) + "현재값 채우기" 버튼
             head_row = ttk.Frame(grp)
             head_row.pack(fill=X, padx=8, pady=(4, 2))
 
@@ -197,7 +171,6 @@ class PresetEditDialog:
 
             self._row_entries.append(entries)
 
-        # ── 하단 버튼 ──────────────────────────
         ttk.Separator(self.top, orient=HORIZONTAL).pack(fill=X, side=BOTTOM)
 
         btn_bar = ttk.Frame(self.top, padding=(8, 6))
@@ -221,10 +194,6 @@ class PresetEditDialog:
                 pass
             self._mousewheel_bound = False
 
-    # ──────────────────────────────────────────
-    # 데이터 로드 / 저장
-    # ──────────────────────────────────────────
-
     def _load_data(self):
         data = preset.load_presets()
         self._original = [dict(d) for d in data]
@@ -237,7 +206,6 @@ class PresetEditDialog:
             self._row_lbls[i].configure(text="")
 
     def _fill_from_current(self, idx: int):
-        """현재 어댑터의 IP/서브넷/GW/DNS 를 idx 번째 행에 채운다. 이름·설명은 보존."""
         if not self._current_config:
             return
         cfg = self._current_config
@@ -267,11 +235,6 @@ class PresetEditDialog:
         ]
 
     def _validate_row(self, row_idx: int, row: dict) -> Optional[str]:
-        """행 1개를 검증. 완전히 빈 프리셋은 허용하며, 채워진 값만 형식 검증한다.
-
-        IP 가 있으면 서브넷이 필수 — 둘 중 하나만으론 적용 불가능하기 때문.
-        이름이 비어도 OK (목록 표시 시 "프리셋 N" 로 폴백).
-        """
         if row["ip_addr"] and not network.is_valid_ip(row["ip_addr"]):
             return f"프리셋 {row_idx + 1}: IP 주소 형식이 올바르지 않습니다."
         if row["subnet"] and not network.is_valid_subnet(row["subnet"]):
@@ -292,7 +255,6 @@ class PresetEditDialog:
             if err:
                 errors.append(err)
         if errors:
-            # 에러가 12개씩 쌓이면 다이얼로그가 너무 길어지므로 앞 8개만 노출
             Messagebox.show_error("\n".join(errors[:8]), "저장 불가")
             return
 
@@ -315,17 +277,9 @@ class PresetEditDialog:
         self._unbind_mousewheel()
         self.top.destroy()
 
-    # ──────────────────────────────────────────
-    # 유효성 검증 (키 입력)
-    # ──────────────────────────────────────────
-
     @staticmethod
     def _validate_ip(value: str, char: str) -> bool:
-        """변경 후 전체 값(`%P`) 만으로 검증.
-
-        한 글자(`%S`) 단위로 검사하면 `entry.insert(0, "192.168.1.100")` 같은
-        멀티 문자 삽입이 통째로 거부되어 필드가 비는 부작용이 있다.
-        """
+        # 멀티 문자 삽입/붙여넣기 허용을 위해 변경 후 전체 값(%P) 기준으로 검증
         if not value:
             return True
         parts = value.split(".")
