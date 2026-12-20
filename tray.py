@@ -89,8 +89,8 @@ class TrayController:
             pass
 
     def _tooltip(self) -> str:
-        adapter = self.app.manual_tab.current_adapter if self.app.manual_tab else None
-        cfg = self.app.manual_tab.get_current_config() if self.app.manual_tab else None
+        adapter = self.app.current_adapter
+        cfg = self.app.get_current_config()
         if adapter and cfg and cfg.ip:
             return f"IP Changer\n{adapter}: {cfg.ip}"
         if adapter:

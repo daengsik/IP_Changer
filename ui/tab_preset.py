@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import threading
+import tkinter as tk
 from typing import TYPE_CHECKING, Callable, Optional
 
 import ttkbootstrap as ttk
@@ -12,12 +12,21 @@ import preset
 from network import AdapterDetail
 
 if TYPE_CHECKING:
-    from ui.tab_manual import ManualTab
+    from app import IPChangerApp
 
 
 _NAME_MAX_CHARS = 12
 _CARD_WIDTH = 150
 _CARD_HEIGHT = 60
+
+_CARD_STYLES: dict[str, tuple[str, str, str]] = {
+    "disabled": ("PresetCardDisabled.TFrame", "PresetCardNameDisabled.TLabel", "PresetCardIPDisabled.TLabel"),
+    "active": ("PresetCardActive.TFrame", "PresetCardNameActive.TLabel", "PresetCardIPActive.TLabel"),
+    "empty": ("PresetCardEmpty.TFrame", "PresetCardNameEmpty.TLabel", "PresetCardIPEmpty.TLabel"),
+    "empty_hover": ("PresetCardEmptyHover.TFrame", "PresetCardNameEmptyHover.TLabel", "PresetCardIPEmptyHover.TLabel"),
+    "normal": ("PresetCard.TFrame", "PresetCardName.TLabel", "PresetCardIP.TLabel"),
+    "hover": ("PresetCardHover.TFrame", "PresetCardNameHover.TLabel", "PresetCardIPHover.TLabel"),
+}
 
 
 def _truncate(text: str, limit: int = _NAME_MAX_CHARS) -> str:
@@ -28,16 +37,15 @@ def _truncate(text: str, limit: int = _NAME_MAX_CHARS) -> str:
 
 
 class PresetTab:
-    def __init__(self, parent: ttk.Frame, manual_tab: "ManualTab"):
-        self.manual_tab = manual_tab
+    def __init__(self, parent: ttk.Frame, app: "IPChangerApp"):
+        self.app = app
         self.window: ttk.Window = parent.winfo_toplevel()
         self._cards: list[dict] = []
+        self._busy = False
         self._on_change: Optional[Callable[[], None]] = None
 
         self._build_ui(parent)
         self.reload()
-
-        self.manual_tab.add_listener(self._on_adapter_changed)
 
     def set_on_change(self, fn: Callable[[], None]) -> None:
         self._on_change = fn
@@ -49,27 +57,26 @@ class PresetTab:
             except Exception:
                 pass
 
-    def _build_ui(self, parent: ttk.Frame):
+    def _build_ui(self, parent: ttk.Frame) -> None:
         frame = ttk.Frame(parent, padding=(10, 10))
         frame.pack(fill=BOTH, expand=YES)
 
         top = ttk.Frame(frame)
-        top.pack(fill=X, pady=(0, 4))
+        top.pack(fill=X, pady=(0, 6))
 
-        ttk.Button(
-            top, text="프리셋 편집",
+        ttk.Label(
+            top,
+            text="클릭하여 적용 · 우클릭으로 슬롯 편집",
+            style="Caption.TLabel",
+        ).pack(side=LEFT, anchor="w")
+
+        self.edit_btn = ttk.Button(
+            top,
+            text="프리셋 편집",
             bootstyle=(SECONDARY, OUTLINE),
             command=self._open_edit_dialog,
-        ).pack(side=RIGHT, padx=(8, 0))
-
-        left = ttk.Frame(top)
-        left.pack(side=LEFT, fill=X, expand=YES)
-
-        self.adapter_lbl = ttk.Label(
-            left, text="적용 대상: (수동 설정 탭에서 어댑터를 선택)",
-            style="Caption.TLabel",
         )
-        self.adapter_lbl.pack(anchor="w")
+        self.edit_btn.pack(side=RIGHT, padx=(8, 0))
 
         ttk.Separator(frame).pack(fill=X, pady=(0, 8))
 
@@ -89,149 +96,239 @@ class PresetTab:
 
     def _make_preset_card(self, parent: ttk.Frame, idx: int) -> dict:
         outer = ttk.Frame(
-            parent, style="PresetCard.TFrame",
-            width=_CARD_WIDTH, height=_CARD_HEIGHT,
+            parent,
+            style="PresetCardEmpty.TFrame",
+            width=_CARD_WIDTH,
+            height=_CARD_HEIGHT,
         )
         # 텍스트 길이에 따라 카드 크기가 변하지 않도록 전파 차단
         outer.grid_propagate(False)
 
         name_lbl = ttk.Label(
-            outer, text="", style="PresetCardName.TLabel",
-            anchor=CENTER, justify=CENTER,
+            outer,
+            text="",
+            style="PresetCardNameEmpty.TLabel",
+            anchor=CENTER,
+            justify=CENTER,
         )
         name_lbl.pack(fill=X, expand=YES, padx=4, pady=(10, 0))
 
         ip_lbl = ttk.Label(
-            outer, text="", style="PresetCardIP.TLabel",
-            anchor=CENTER, justify=CENTER,
+            outer,
+            text="",
+            style="PresetCardIPEmpty.TLabel",
+            anchor=CENTER,
+            justify=CENTER,
         )
         ip_lbl.pack(fill=X, expand=YES, padx=4, pady=(0, 8))
 
-        card = {"frame": outer, "name_lbl": name_lbl, "ip_lbl": ip_lbl, "active": False}
+        card = {
+            "idx": idx,
+            "frame": outer,
+            "name_lbl": name_lbl,
+            "ip_lbl": ip_lbl,
+            "active": False,
+            "empty": True,
+        }
 
         for widget in (outer, name_lbl, ip_lbl):
             widget.configure(cursor="hand2")
             widget.bind("<Button-1>", lambda _e, i=idx: self._on_preset_click(i))
-            widget.bind("<Enter>", lambda _e, c=card: self._on_card_enter(c))
-            widget.bind("<Leave>", lambda _e, c=card: self._on_card_leave(c))
+            widget.bind("<Button-3>", lambda e, i=idx: self._on_preset_right_click(e, i))
+            widget.bind("<Enter>", lambda _e, c=card: self._apply_card_style(c, hovered=True))
+            widget.bind("<Leave>", lambda _e, c=card: self._apply_card_style(c, hovered=False))
 
         return card
 
-    def _on_card_enter(self, card: dict):
-        if not card["active"]:
-            card["frame"].configure(style="PresetCardHover.TFrame")
-            card["name_lbl"].configure(style="PresetCardNameHover.TLabel")
-            card["ip_lbl"].configure(style="PresetCardIPHover.TLabel")
+    def _card_style_key(self, card: dict, hovered: bool = False) -> str:
+        if self._busy:
+            return "disabled"
+        if card["active"]:
+            return "active"
+        if card["empty"]:
+            return "empty_hover" if hovered else "empty"
+        return "hover" if hovered else "normal"
 
-    def _on_card_leave(self, card: dict):
-        if not card["active"]:
-            card["frame"].configure(style="PresetCard.TFrame")
-            card["name_lbl"].configure(style="PresetCardName.TLabel")
-            card["ip_lbl"].configure(style="PresetCardIP.TLabel")
+    def _apply_card_style(self, card: dict, hovered: bool = False) -> None:
+        frame_style, name_style, ip_style = _CARD_STYLES[self._card_style_key(card, hovered)]
+        card["frame"].configure(style=frame_style)
+        card["name_lbl"].configure(style=name_style)
+        card["ip_lbl"].configure(style=ip_style)
 
-    def reload(self):
+    def reload(self) -> None:
         self._refresh_cards()
-        self._update_adapter_summary()
         self._notify_change()
 
-    def _refresh_cards(self):
+    def refresh_styles(self) -> None:
+        for card in self._cards:
+            self._apply_card_style(card, hovered=False)
+
+    def set_busy(self, busy: bool) -> None:
+        self._busy = busy
+        self.edit_btn.configure(state=(DISABLED if busy else NORMAL))
+        cursor = "" if busy else "hand2"
+        for card in self._cards:
+            for widget in (card["frame"], card["name_lbl"], card["ip_lbl"]):
+                widget.configure(cursor=cursor)
+            self._apply_card_style(card, hovered=False)
+
+    def on_adapter_detail(self, _detail: Optional[AdapterDetail]) -> None:
+        self._refresh_cards()
+
+    def _refresh_cards(self) -> None:
         data = preset.load_presets()
         current_ip = self._current_ip()
         for i, card in enumerate(self._cards):
             if i >= len(data):
                 continue
             p = data[i]
+            is_empty = not bool(p["ip_addr"])
             name = _truncate(p["name"] or f"프리셋 {i + 1}")
             ip = p["ip_addr"] or "(비어 있음)"
             card["name_lbl"].configure(text=name)
             card["ip_lbl"].configure(text=ip)
-            is_active = (
-                bool(current_ip) and bool(p["ip_addr"])
-                and current_ip == p["ip_addr"]
-            )
-            card["active"] = is_active
-            card["frame"].configure(
-                style="PresetCardActive.TFrame" if is_active else "PresetCard.TFrame")
-            card["name_lbl"].configure(
-                style="PresetCardNameActive.TLabel" if is_active else "PresetCardName.TLabel")
-            card["ip_lbl"].configure(
-                style="PresetCardIPActive.TLabel" if is_active else "PresetCardIP.TLabel")
-
-    def _update_adapter_summary(self):
-        adapter = self.manual_tab.current_adapter
-        if not adapter:
-            self.adapter_lbl.configure(
-                text="적용 대상: (수동 설정 탭에서 어댑터를 선택)")
-            return
-        self.adapter_lbl.configure(text=f"적용 대상: {adapter}")
+            card["empty"] = is_empty
+            card["active"] = bool(current_ip) and not is_empty and current_ip == p["ip_addr"]
+            self._apply_card_style(card, hovered=False)
 
     def _current_ip(self) -> Optional[str]:
-        cfg = self.manual_tab.get_current_config()
+        cfg = self.app.get_current_config()
         return cfg.ip if cfg else None
 
-    def _on_adapter_changed(self, _detail: AdapterDetail):
-        self._refresh_cards()
-        self._update_adapter_summary()
-
-    def _on_preset_click(self, idx: int):
-        adapter = self.manual_tab.current_adapter
-        if not adapter:
-            Messagebox.show_warning(
-                "수동 설정 탭에서 어댑터를 먼저 선택하세요.", "경고")
+    def _on_preset_click(self, idx: int) -> None:
+        if self._busy:
             return
-
         data = preset.load_presets()
         if idx >= len(data):
             return
 
         p = data[idx]
         if not p["ip_addr"]:
-            Messagebox.show_info(
-                f"프리셋 {idx + 1} 은 등록되지 않았습니다.\n"
-                "'프리셋 편집' 에서 값을 입력하세요.",
-                "안내",
-            )
+            self._open_single_edit(idx)
             return
 
-        before = self.manual_tab.get_current_config()
+        if not self.app.current_adapter:
+            Messagebox.show_warning("상단에서 어댑터를 먼저 선택하세요.", "경고")
+            return
+
         dns_list = [p["dns"]] if p["dns"] else []
-
-        threading.Thread(
-            target=self._apply_thread,
-            args=(adapter, p, dns_list, before),
-            daemon=True,
-        ).start()
-
-    def _apply_thread(self, adapter: str, p: dict, dns_list: list[str], before):
-        ok, msg = network.apply_static_ipv4(
-            adapter, p["ip_addr"], p["subnet"], p["gateway"], dns_list,
+        err, warn = network.validate_ipv4_config(
+            p["ip_addr"], p["subnet"], p["gateway"], dns_list,
         )
-        if ok:
-            preset.append_history({
-                "action": "preset",
-                "adapter": adapter,
-                "preset_name": p["name"] or "",
-                "before": network.ipconfig_to_dict(before),
-                "after": {
-                    "ip": p["ip_addr"], "subnet": p["subnet"],
-                    "gateway": p["gateway"], "dns": dns_list,
-                    "is_dhcp": False,
-                },
-            })
-            self.window.after(150, self.manual_tab.refresh)
-        else:
-            self.window.after(
-                0,
-                lambda: Messagebox.show_error(f"프리셋 적용 실패:\n{msg}", "오류"),
-            )
+        if err:
+            Messagebox.show_warning(err, "프리셋 오류")
+            return
+        if warn:
+            ans = Messagebox.yesno(warn, "경고")
+            if str(ans).strip().lower() not in ("yes", "예", "y"):
+                return
 
-    def _open_edit_dialog(self):
+        self.app.apply_static(
+            p["ip_addr"],
+            p["subnet"],
+            p["gateway"],
+            dns_list,
+            action="preset",
+            preset_name=p["name"] or f"프리셋 {idx + 1}",
+        )
+
+    def _on_preset_right_click(self, event, idx: int) -> None:
+        if self._busy:
+            return
+        data = preset.load_presets()
+        if idx >= len(data):
+            return
+
+        p = data[idx]
+        cfg = self.app.get_current_config()
+        has_cfg_ip = bool(cfg and cfg.ip)
+        has_any = any(bool(p.get(k)) for k in ("name", "ip_addr", "subnet", "gateway", "dns"))
+
+        menu = tk.Menu(self.window, tearoff=False)
+        menu.add_command(
+            label="이 슬롯 편집",
+            command=lambda i=idx: self._open_single_edit(i),
+        )
+        menu.add_command(
+            label="현재 어댑터 IP로 저장",
+            state=(NORMAL if has_cfg_ip else DISABLED),
+            command=lambda i=idx: self._save_current_to_slot(i),
+        )
+        menu.add_command(
+            label="슬롯 비우기",
+            state=(NORMAL if has_any else DISABLED),
+            command=lambda i=idx: self._clear_slot(i),
+        )
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+
+    def _open_single_edit(self, idx: int) -> None:
+        from ui.dialog_edit import SinglePresetDialog
+
+        dlg = SinglePresetDialog(
+            self.window,
+            idx,
+            current_adapter=self.app.current_adapter,
+            current_config=self.app.get_current_config(),
+        )
+        self.window.wait_window(dlg.top)
+        if dlg.saved:
+            self.reload()
+
+    def _save_current_to_slot(self, idx: int) -> None:
+        cfg = self.app.get_current_config()
+        if not (cfg and cfg.ip):
+            return
+        data = preset.load_presets()
+        if idx >= len(data):
+            return
+        existing_name = data[idx].get("name") or f"프리셋 {idx + 1}"
+        data[idx] = {
+            "name": existing_name,
+            "ip_addr": cfg.ip,
+            "subnet": cfg.subnet,
+            "gateway": cfg.gateway,
+            "dns": cfg.primary_dns,
+        }
+        try:
+            preset.save_presets(data)
+            self.reload()
+            self.app.set_status(
+                f"프리셋 {idx + 1}에 현재 IP ({cfg.ip})를 저장했습니다.",
+                "success",
+            )
+        except OSError as e:
+            Messagebox.show_error(f"저장 실패:\n{e}", "오류")
+
+    def _clear_slot(self, idx: int) -> None:
+        data = preset.load_presets()
+        if idx >= len(data):
+            return
+        data[idx] = {
+            "name": "",
+            "ip_addr": "",
+            "subnet": "",
+            "gateway": "",
+            "dns": "",
+        }
+        try:
+            preset.save_presets(data)
+            self.reload()
+            self.app.set_status(f"프리셋 {idx + 1}을(를) 비웠습니다.", "info")
+        except OSError as e:
+            Messagebox.show_error(f"저장 실패:\n{e}", "오류")
+
+    def _open_edit_dialog(self) -> None:
+        if self._busy:
+            return
         from ui.dialog_edit import PresetEditDialog
 
         dlg = PresetEditDialog(
             self.window,
-            current_adapter=self.manual_tab.current_adapter,
-            current_config=self.manual_tab.get_current_config(),
+            current_adapter=self.app.current_adapter,
+            current_config=self.app.get_current_config(),
         )
         self.window.wait_window(dlg.top)
         self.reload()
