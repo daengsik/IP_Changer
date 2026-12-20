@@ -149,6 +149,21 @@ def is_valid_subnet(value: str) -> bool:
     return (inverted & (inverted + 1)) == 0
 
 
+COMMON_SUBNETS: tuple[str, ...] = (
+    "255.255.255.0",
+    "255.255.0.0",
+    "255.0.0.0",
+    "255.255.255.128",
+    "255.255.255.192",
+)
+
+_STATUS_LABELS: dict[str, str] = {
+    "up": "연결됨",
+    "disconnected": "연결 끊김",
+    "disabled": "비활성",
+}
+
+
 def is_same_subnet(ip: str, gw: str, subnet: str) -> bool:
     try:
         prefix = subnet_to_prefix(subnet)
@@ -158,6 +173,74 @@ def is_same_subnet(ip: str, gw: str, subnet: str) -> bool:
         return False
 
 
+def validate_ipv4_config(
+    ip: str,
+    subnet: str,
+    gateway: str = "",
+    dns_list: Optional[list[str]] = None,
+) -> tuple[Optional[str], Optional[str]]:
+    ip = (ip or "").strip()
+    subnet = (subnet or "").strip()
+    gateway = (gateway or "").strip()
+
+    if not ip or not subnet:
+        return "IP 주소와 서브넷 마스크는 필수입니다.", None
+
+    try:
+        addr = ipaddress.IPv4Address(ip)
+    except (ValueError, ipaddress.AddressValueError):
+        return "IP 주소 형식이 올바르지 않습니다. (예: 192.168.1.100)", None
+
+    if addr.is_loopback:
+        return "루프백 주소(127.x.x.x)는 어댑터 IP로 설정할 수 없습니다.", None
+    if addr.is_unspecified:
+        return "0.0.0.0은 유효한 호스트 IP가 아닙니다.", None
+    if addr.is_multicast:
+        return "멀티캐스트 주소(224.0.0.0~239.255.255.255)는 설정할 수 없습니다.", None
+    if addr.is_link_local:
+        return "자가 할당 주소(169.254.x.x)는 정적 IP로 설정할 수 없습니다.", None
+
+    if not is_valid_subnet(subnet):
+        return "서브넷 마스크가 올바르지 않습니다. (예: 255.255.255.0)", None
+    prefix = subnet_to_prefix(subnet)
+    if prefix == 0 or prefix == 32:
+        return "서브넷 마스크가 올바르지 않습니다. (예: 255.255.255.0)", None
+
+    net = ipaddress.IPv4Network(f"{addr}/{prefix}", strict=False)
+    if prefix < 31:
+        if addr == net.network_address:
+            return f"{ip}은(는) 네트워크 주소이므로 호스트 IP로 사용할 수 없습니다.", None
+        if addr == net.broadcast_address:
+            return f"{ip}은(는) 브로드캐스트 주소이므로 호스트 IP로 사용할 수 없습니다.", None
+
+    gw_addr: Optional[ipaddress.IPv4Address] = None
+    if gateway:
+        try:
+            gw_addr = ipaddress.IPv4Address(gateway)
+        except (ValueError, ipaddress.AddressValueError):
+            return "기본 게이트웨이 IP 형식이 올바르지 않습니다.", None
+        if gw_addr == addr:
+            return "기본 게이트웨이는 IP 주소와 같을 수 없습니다.", None
+        if gw_addr.is_loopback or gw_addr.is_unspecified or gw_addr.is_multicast:
+            return "기본 게이트웨이에 사용할 수 없는 특수 IP 주소입니다.", None
+
+    for raw_dns in dns_list or []:
+        d = (raw_dns or "").strip()
+        if not d:
+            continue
+        try:
+            dns_addr = ipaddress.IPv4Address(d)
+        except (ValueError, ipaddress.AddressValueError):
+            return f"DNS 주소 형식이 올바르지 않습니다: {d}", None
+        if dns_addr.is_unspecified or dns_addr.is_multicast:
+            return f"DNS로 사용할 수 없는 특수 IP 주소입니다: {d}", None
+
+    if gw_addr is not None and gw_addr not in net:
+        return None, "기본 게이트웨이가 IP/서브넷과 다른 네트워크 대역에 있습니다.\n그래도 적용하시겠습니까?"
+
+    return None, None
+
+
 @dataclass
 class AdapterInfo:
     name: str
@@ -165,12 +248,24 @@ class AdapterInfo:
     status: str = "Unknown"
     mac_address: str = ""
     link_speed: str = ""
+    ip: str = ""
 
     @property
     def display_label(self) -> str:
         if self.description and self.description != self.name:
             return f"{self.name}  —  {self.description}"
         return self.name
+
+    @property
+    def status_label(self) -> str:
+        key = self.status.strip().lower()
+        return _STATUS_LABELS.get(key, self.status or "알 수 없음")
+
+    @property
+    def combo_label(self) -> str:
+        if self.ip:
+            return f"[{self.status_label}] {self.name} ({self.ip})"
+        return f"[{self.status_label}] {self.name}"
 
 
 @dataclass
@@ -204,14 +299,17 @@ def _format_link_speed(raw: object) -> str:
 
 
 def _parse_detail(raw: dict) -> AdapterDetail:
+    status = str(raw.get("Status") or "Unknown").strip()
+    ip_val = "" if status.lower() == "disabled" else str(raw.get("IP") or "").strip()
     info = AdapterInfo(
         name=str(raw.get("Name") or ""),
         description=str(raw.get("Description") or ""),
-        status=str(raw.get("Status") or "Unknown").strip(),
+        status=status,
         mac_address=str(raw.get("MacAddress") or "").upper(),
         link_speed=_format_link_speed(raw.get("LinkSpeed")),
+        ip=ip_val,
     )
-    if info.status == "Disabled":
+    if info.status.lower() == "disabled":
         return AdapterDetail(info=info, config=None)
 
     dns_raw = raw.get("DNS") or []
@@ -223,7 +321,7 @@ def _parse_detail(raw: dict) -> AdapterDetail:
         prefix = 24
 
     config = IPConfig(
-        ip=str(raw.get("IP") or ""),
+        ip=ip_val,
         subnet=prefix_to_subnet(prefix),
         gateway=str(raw.get("Gateway") or ""),
         dns=[str(d) for d in dns_raw if d],
@@ -234,27 +332,64 @@ def _parse_detail(raw: dict) -> AdapterDetail:
 
 
 def get_adapters() -> list[AdapterInfo]:
-    output = _run_ps(
-        "Get-NetAdapter | Select-Object Name,InterfaceDescription,Status,"
-        "MacAddress,LinkSpeed | ConvertTo-Json -Compress"
-    )
+    ps_cmd = """
+$adapters = @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_ })
+$activeIps = @(Get-NetIPAddress -AddressFamily IPv4 -PolicyStore ActiveStore -ErrorAction SilentlyContinue)
+$persistIps = @(Get-NetIPAddress -AddressFamily IPv4 -PolicyStore PersistentStore -ErrorAction SilentlyContinue)
+$res = @($adapters | ForEach-Object {
+    $a = $_
+    $ip = ''
+    if ($a.Status -ne 'Disabled' -and $null -ne $a.ifIndex) {
+        $aIps = @($activeIps | Where-Object { $_.InterfaceIndex -eq $a.ifIndex })
+        $picked = $aIps | Where-Object { $_.IPAddress -notlike '169.254.*' } | Select-Object -First 1
+        if (-not $picked) {
+            $picked = $persistIps | Where-Object { $_.InterfaceIndex -eq $a.ifIndex -and $_.IPAddress -notlike '169.254.*' } | Select-Object -First 1
+        }
+        if (-not $picked) {
+            $picked = $aIps | Select-Object -First 1
+        }
+        if ($picked) { $ip = $picked.IPAddress }
+    }
+    [PSCustomObject]@{
+        Name                 = $a.Name
+        InterfaceDescription = $a.InterfaceDescription
+        Status               = $a.Status
+        MacAddress           = $a.MacAddress
+        LinkSpeed            = $a.LinkSpeed
+        IP                   = $ip
+    }
+})
+if ($res.Count -gt 0) { $res | ConvertTo-Json -Compress } else { '[]' }
+"""
+    output = _run_ps(ps_cmd)
     if not output:
         return []
     try:
         data = json.loads(output)
-        items = data if isinstance(data, list) else [data]
-        return [
-            AdapterInfo(
-                name=str(it.get("Name") or ""),
-                description=str(it.get("InterfaceDescription") or ""),
-                status=str(it.get("Status") or "Unknown").strip(),
-                mac_address=str(it.get("MacAddress") or "").upper(),
-                link_speed=_format_link_speed(it.get("LinkSpeed")),
+        if isinstance(data, list):
+            items = [it for it in data if isinstance(it, dict)]
+        elif isinstance(data, dict):
+            items = [data]
+        else:
+            return []
+        result: list[AdapterInfo] = []
+        for it in items:
+            if not it.get("Name"):
+                continue
+            status = str(it.get("Status") or "Unknown").strip()
+            ip_val = "" if status.lower() == "disabled" else str(it.get("IP") or "").strip()
+            result.append(
+                AdapterInfo(
+                    name=str(it.get("Name") or ""),
+                    description=str(it.get("InterfaceDescription") or ""),
+                    status=status,
+                    mac_address=str(it.get("MacAddress") or "").upper(),
+                    link_speed=_format_link_speed(it.get("LinkSpeed")),
+                    ip=ip_val,
+                )
             )
-            for it in items
-            if it.get("Name")
-        ]
-    except (json.JSONDecodeError, KeyError):
+        return result
+    except (json.JSONDecodeError, KeyError, TypeError):
         return []
 
 
