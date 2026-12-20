@@ -74,6 +74,7 @@ class IPChangerApp:
         self.current_detail: Optional[AdapterDetail] = None
         self._adapters: list[network.AdapterInfo] = []
         self._busy: bool = False
+        self._load_seq: int = 0
         self._fetch_seq: int = 0
         self._dhcp_check_seq: int = 0
         self._status_level: str = "info"
@@ -349,29 +350,38 @@ class IPChangerApp:
             text = " · ".join(parts)
         self.adapter_state_lbl.configure(text=text, style=badge_style)
 
+    def _post(self, fn) -> None:
+        try:
+            self.window.after(0, fn)
+        except Exception:
+            pass
+
     def load_adapters(self) -> None:
         if self._busy:
             return
+        self._load_seq += 1
+        seq = self._load_seq
         self.set_status("어댑터 목록 불러오는 중...", "info")
 
         def worker():
             try:
                 adapters = network.get_adapters()
             except Exception as exc:
-                self.window.after(
-                    0,
-                    lambda msg=str(exc): self._on_adapters_error(msg),
-                )
+                self._post(lambda msg=str(exc): self._on_adapters_error(seq, msg))
                 return
-            self.window.after(0, lambda: self._on_adapters_loaded(adapters))
+            self._post(lambda: self._on_adapters_loaded(seq, adapters))
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _on_adapters_error(self, msg: str) -> None:
+    def _on_adapters_error(self, seq: int, msg: str) -> None:
+        if seq != self._load_seq or self._busy:
+            return
         self.set_status("어댑터 목록 조회 실패", "danger")
         show_error_dialog(self.window, "어댑터 목록 조회", msg)
 
-    def _on_adapters_loaded(self, adapters: list[network.AdapterInfo]) -> None:
+    def _on_adapters_loaded(self, seq: int, adapters: list[network.AdapterInfo]) -> None:
+        if seq != self._load_seq or self._busy:
+            return
         self._adapters = adapters
         labels = [a.combo_label for a in adapters]
         self.adpt_cbo.configure(values=labels)
@@ -387,6 +397,7 @@ class IPChangerApp:
             self.current_adapter = adapters[target_idx].name
             self.refresh_adapter()
         else:
+            self._fetch_seq += 1
             self.current_adapter = None
             self.current_detail = None
             self.adpt_cbo.set("")
@@ -416,6 +427,8 @@ class IPChangerApp:
         dhcp_seq: int = 0,
         preserve_status: bool = False,
     ) -> None:
+        if dhcp_seq and (dhcp_seq != self._dhcp_check_seq or self._busy):
+            return
         if not self.current_adapter:
             return
         adapter = self.current_adapter
@@ -428,13 +441,9 @@ class IPChangerApp:
             try:
                 detail = network.get_adapter_detail(adapter)
             except Exception as exc:
-                self.window.after(
-                    0,
-                    lambda msg=str(exc): self._on_refresh_error(seq, adapter, msg),
-                )
+                self._post(lambda msg=str(exc): self._on_refresh_error(seq, adapter, msg))
                 return
-            self.window.after(
-                0,
+            self._post(
                 lambda: self._on_detail_loaded(seq, detail, check_dhcp, dhcp_seq, preserve_status),
             )
 
@@ -456,7 +465,7 @@ class IPChangerApp:
     ) -> None:
         if seq != self._fetch_seq:
             return
-        if self.current_adapter and detail.info.name != self.current_adapter:
+        if not self.current_adapter or detail.info.name != self.current_adapter:
             return
 
         self.current_detail = detail
@@ -470,7 +479,7 @@ class IPChangerApp:
                 self.adpt_cbo.current(i)
                 break
 
-        is_enabled = info.status != "Disabled"
+        is_enabled = info.status.strip().lower() != "disabled"
         self.toggle_var.set(is_enabled)
         self.toggle_btn.configure(state=(DISABLED if self._busy else NORMAL))
         self._update_adapter_badge(detail)
@@ -487,7 +496,7 @@ class IPChangerApp:
 
         self._refresh_tray_menu()
 
-        if check_dhcp and dhcp_seq == self._dhcp_check_seq and info.status != "Disabled":
+        if check_dhcp and dhcp_seq == self._dhcp_check_seq and is_enabled:
             if cfg is None or cfg.is_apipa or not cfg.ip:
                 self.set_status(
                     "DHCP 서버 응답 없음 — 케이블 연결 또는 공유기 상태를 확인하세요.",
@@ -555,7 +564,7 @@ class IPChangerApp:
                             finally:
                                 done.set()
 
-                        self.window.after(0, ask)
+                        self._post(ask)
                         done.wait(timeout=60)
                         if not proceed["v"]:
                             cancelled = True
@@ -607,7 +616,7 @@ class IPChangerApp:
                             },
                         )
 
-                self.window.after(0, finish)
+                self._post(finish)
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -645,7 +654,10 @@ class IPChangerApp:
                     if ok:
                         self.set_status("DHCP가 적용되었습니다. (IP 협상 대기 중...)", "info")
                         # 어댑터 재시작 직후 DHCP 응답 지연을 고려해 2단계로 재조회
-                        self.window.after(1200, lambda: self.refresh_adapter(preserve_status=True))
+                        self.window.after(
+                            1200,
+                            lambda s=dhcp_seq: self.refresh_adapter(dhcp_seq=s, preserve_status=True),
+                        )
                         self.window.after(
                             3000,
                             lambda s=dhcp_seq: self.refresh_adapter(check_dhcp=True, dhcp_seq=s),
@@ -654,7 +666,7 @@ class IPChangerApp:
                         self.set_status("DHCP 설정 실패", "danger")
                         show_error_dialog(self.window, "DHCP 설정", msg, {"어댑터": adapter})
 
-                self.window.after(0, finish)
+                self._post(finish)
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -705,7 +717,10 @@ class IPChangerApp:
                         status_text = f"이전 설정으로 복원됨 ({msg})" if msg else "이전 설정으로 복원됨"
                         self.set_status(status_text, "success")
                         if before.is_dhcp:
-                            self.window.after(1200, lambda: self.refresh_adapter(preserve_status=True))
+                            self.window.after(
+                                1200,
+                                lambda s=dhcp_seq: self.refresh_adapter(dhcp_seq=s, preserve_status=True),
+                            )
                             self.window.after(
                                 3000,
                                 lambda s=dhcp_seq: self.refresh_adapter(check_dhcp=True, dhcp_seq=s),
@@ -724,7 +739,7 @@ class IPChangerApp:
                             },
                         )
 
-                self.window.after(0, finish)
+                self._post(finish)
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -759,7 +774,7 @@ class IPChangerApp:
                         self.set_status(f"{action} 실패", "danger")
                         show_error_dialog(self.window, action, msg, {"어댑터": adapter})
 
-                self.window.after(0, finish)
+                self._post(finish)
 
         threading.Thread(target=worker, daemon=True).start()
 

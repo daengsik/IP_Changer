@@ -16,19 +16,36 @@ class ErrorDetailDialog:
         self._report = report
         self._expanded = False
         self._copy_after_id: Optional[str] = None
+        self._parent_visible = self._is_parent_visible(parent)
 
         self.top = ttk.Toplevel(parent)
         self.top.title(report.title)
-        self.top.transient(parent)
-        self.top.grab_set()
+        # 트레이로 숨겨진 withdrawn 부모에 transient를 걸면 창이 매핑되지 않아 grab_set이 실패함
+        if self._parent_visible:
+            self.top.transient(parent)
         self.top.resizable(False, False)
 
         self._build_ui()
         self._autosize()
+        if not self._parent_visible:
+            self.top.deiconify()
+            self.top.lift()
+            self.top.focus_force()
+        try:
+            self.top.grab_set()
+        except tk.TclError:
+            pass
 
         self.top.protocol("WM_DELETE_WINDOW", self._close)
         self.top.bind("<Escape>", lambda _e: self._close())
         self.top.bind("<Return>", lambda _e: self._close())
+
+    @staticmethod
+    def _is_parent_visible(parent: ttk.Window) -> bool:
+        try:
+            return bool(parent.winfo_viewable()) and parent.state() not in ("withdrawn", "iconic")
+        except Exception:
+            return False
 
     def _build_ui(self) -> None:
         body = ttk.Frame(self.top, padding=(20, 18, 20, 10))
@@ -155,14 +172,18 @@ class ErrorDetailDialog:
         sh = self.top.winfo_screenheight()
         w = min(w, int(sw * 0.9))
         h = min(h, int(sh * 0.85))
-        try:
-            px = self._parent.winfo_rootx()
-            py = self._parent.winfo_rooty()
-            pw = self._parent.winfo_width()
-            ph = self._parent.winfo_height()
-            x = max(0, min(px + (pw - w) // 2, sw - w))
-            y = max(0, min(py + (ph - h) // 2, sh - h))
-        except Exception:
+        if self._parent_visible:
+            try:
+                px = self._parent.winfo_rootx()
+                py = self._parent.winfo_rooty()
+                pw = self._parent.winfo_width()
+                ph = self._parent.winfo_height()
+                x = max(0, min(px + (pw - w) // 2, sw - w))
+                y = max(0, min(py + (ph - h) // 2, sh - h))
+            except Exception:
+                x = max(0, (sw - w) // 2)
+                y = max(0, (sh - h) // 2)
+        else:
             x = max(0, (sw - w) // 2)
             y = max(0, (sh - h) // 2)
         self.top.geometry(f"{w}x{h}+{x}+{y}")

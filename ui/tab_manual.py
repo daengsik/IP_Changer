@@ -133,7 +133,7 @@ class ManualTab:
         self._can_undo = can_undo
         is_enabled = bool(
             detail is not None
-            and detail.info.status != "Disabled"
+            and detail.info.status.strip().lower() != "disabled"
             and detail.config is not None
         )
         self._adapter_enabled = is_enabled

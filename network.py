@@ -309,7 +309,7 @@ def _parse_detail(raw: dict) -> AdapterDetail:
         link_speed=_format_link_speed(raw.get("LinkSpeed")),
         ip=ip_val,
     )
-    if info.status == "Disabled":
+    if info.status.lower() == "disabled":
         return AdapterDetail(info=info, config=None)
 
     dns_raw = raw.get("DNS") or []

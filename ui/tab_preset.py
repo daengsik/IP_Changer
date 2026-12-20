@@ -42,6 +42,7 @@ class PresetTab:
         self.window: ttk.Window = parent.winfo_toplevel()
         self._cards: list[dict] = []
         self._busy = False
+        self._context_menu: Optional[tk.Menu] = None
         self._on_change: Optional[Callable[[], None]] = None
 
         self._build_ui(parent)
@@ -244,7 +245,13 @@ class PresetTab:
         has_cfg_ip = bool(cfg and cfg.ip)
         has_any = any(bool(p.get(k)) for k in ("name", "ip_addr", "subnet", "gateway", "dns"))
 
+        if self._context_menu is not None:
+            try:
+                self._context_menu.destroy()
+            except Exception:
+                pass
         menu = tk.Menu(self.window, tearoff=False)
+        self._context_menu = menu
         menu.add_command(
             label="이 슬롯 편집",
             command=lambda i=idx: self._open_single_edit(i),
@@ -280,6 +287,12 @@ class PresetTab:
     def _save_current_to_slot(self, idx: int) -> None:
         cfg = self.app.get_current_config()
         if not (cfg and cfg.ip):
+            return
+        err, _warn = network.validate_ipv4_config(
+            cfg.ip, cfg.subnet, cfg.gateway, [cfg.primary_dns] if cfg.primary_dns else [],
+        )
+        if err:
+            Messagebox.show_warning(err, "저장 불가")
             return
         data = preset.load_presets()
         if idx >= len(data):
