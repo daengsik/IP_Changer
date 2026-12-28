@@ -6,11 +6,11 @@ Windows 이더넷 어댑터의 IP를 바꾸는 네이티브 프로그램입니�
 |---|---|
 | ![밝은 테마](docs/light.png) | ![어두운 테마](docs/dark.png) |
 
-화면은 가상 어댑터로 찍었습니다. 오른쪽 아래의 소요 시간은 실제 성능이 아닙니다.
+화면은 가상 어댑터로 찍었습니다. 상태줄의 소요 시간은 실제 성능이 아닙니다.
 
 ## 사용법
 
-1. 왼쪽에서 어댑터를 고릅니다. 케이블을 꽂거나 뽑으면 목록이 저절로 바뀝니다.
+1. 맨 위에서 어댑터를 고릅니다. 케이블을 꽂거나 뽑으면 목록이 저절로 바뀝니다.
 2. 프리셋을 누르면 바로 적용됩니다. 직접 입력하려면 값을 넣고 **적용**을 누릅니다.
 3. 자동 할당으로 돌아가려면 **DHCP**를 누릅니다.
 4. 직전 설정으로 돌아가려면 **되돌리기**를 누릅니다.
@@ -19,7 +19,7 @@ Windows 이더넷 어댑터의 IP를 바꾸는 네이티브 프로그램입니�
 - 새로고침: `F5`
 - 서브넷 마스크는 `255.255.255.0`, `/24`, `24` 중 어느 형식으로 넣어도 됩니다.
 - 프리셋의 DNS를 비워 두면 어댑터의 기존 DNS를 유지합니다. 메인 입력란의 DNS를 비우고 적용하면 DNS를 지웁니다.
-- 창을 닫을 때의 동작과 테마는 왼쪽 아래 설정 버튼에서 바꿉니다.
+- 창을 닫을 때의 동작과 테마는 오른쪽 위 설정 버튼에서 바꿉니다.
 
 ## 동작 방식
 
@@ -95,7 +95,8 @@ v3-rust/
 │   └── net/               # Windows 구현, netsh 스크립트, 가상 어댑터
 ├── ui/                    # Slint 화면
 ├── assets/                # 아이콘, 글꼴, 매니페스트
-└── tools/                 # 글꼴과 아이콘 생성 스크립트
+├── tools/                 # 글꼴, 아이콘, ICU 데이터 생성 스크립트
+└── vendor/                # 줄바꿈 사전을 뺀 ICU 데이터
 ```
 
 ## 라이선스 표기
@@ -103,5 +104,6 @@ v3-rust/
 - 화면: [Slint](https://slint.dev), Royalty-free Desktop, Mobile, and Web Applications License 2.0
 - 글꼴: [Pretendard](https://github.com/orioncactus/pretendard)를 줄이고 이름을 바꾼 IPChanger Sans, SIL Open Font License 1.1 ([전문](assets/fonts/OFL.txt))
 - 아이콘: [Lucide](https://lucide.dev), ISC License
+- 줄바꿈 데이터: [ICU4X](https://github.com/unicode-org/icu4x), Unicode License v3 ([전문](vendor/icu_segmenter_data/LICENSE)). 용량을 줄이려고 중국어·일본어·태국어·라오어·크메르어·미얀마어 사전을 뺐습니다.
 
 [![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev)

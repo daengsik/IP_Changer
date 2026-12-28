@@ -202,7 +202,7 @@ impl Store {
     pub fn window(&self) -> Option<WindowRect> {
         let config = self.config();
         let values: Vec<i64> =
-            config.get("v3_window")?.as_array()?.iter().filter_map(Value::as_i64).collect();
+            config.get("v3_bounds")?.as_array()?.iter().filter_map(Value::as_i64).collect();
         let [x, y, width, height] = values[..] else { return None };
         Some(WindowRect {
             x: x.try_into().ok()?,
@@ -213,7 +213,7 @@ impl Store {
     }
 
     pub fn set_window(&self, r: WindowRect) -> Result<()> {
-        self.set_config("v3_window", Some(serde_json::json!([r.x, r.y, r.width, r.height])))
+        self.set_config("v3_bounds", Some(serde_json::json!([r.x, r.y, r.width, r.height])))
     }
 
     fn history(&self) -> Vec<Value> {

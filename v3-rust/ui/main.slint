@@ -9,15 +9,14 @@ export { App, Theme, Tray, Dialog, Tone, AdapterItem, PresetItem, Current }
 component AdapterRow inherits Rectangle {
     in property <AdapterItem> item;
     in property <bool> selected;
-    height: 54px;
+    callback picked;
+    height: 46px;
     border-radius: Theme.radius;
     background: root.selected ? Theme.selected : touch.has-hover ? Theme.hover : transparent;
-    border-width: scope.has-focus ? 2px : 0px;
-    border-color: Theme.focus;
     accessible-role: list-item;
     accessible-label: root.item.name + ", " + root.item.caption;
     accessible-item-selected: root.selected;
-    accessible-action-default => { App.select-adapter(root.item.id); }
+    accessible-action-default => { root.picked(); }
 
     HorizontalLayout {
         padding-left: 12px;
@@ -44,21 +43,7 @@ component AdapterRow inherits Rectangle {
             }
         }
     }
-    scope := FocusScope {
-        focus-on-click: false;
-        focus-on-tab-navigation: App.dialog == Dialog.none;
-        key-pressed(event) => {
-            if event.text == " " || event.text == "\n" {
-                App.select-adapter(root.item.id);
-                return accept;
-            }
-            reject
-        }
-    }
-    touch := TouchArea {
-        enabled: !App.busy;
-        clicked => { App.select-adapter(root.item.id); }
-    }
+    touch := TouchArea { clicked => { root.picked(); } }
 }
 
 component PresetCard inherits Rectangle {
@@ -112,13 +97,13 @@ component PresetCard inherits Rectangle {
             clicked => { root.activate(); }
 
             VerticalLayout {
-                padding-left: 12px;
-                padding-right: 6px;
+                padding-left: 10px;
+                padding-right: 4px;
                 alignment: center;
-                spacing: 2px;
+                spacing: 1px;
                 Label {
                     text: root.item.name;
-                    width: root.width - 42px;
+                    width: root.width - 34px;
                     font-weight: root.item.filled ? 600 : 400;
                     color: root.item.filled ? Theme.ink : Theme.ink-faint;
                     overflow: elide;
@@ -131,15 +116,15 @@ component PresetCard inherits Rectangle {
                 }
             }
             if root.item.active && !touch.has-hover && !pencil.has-hover: Led {
-                x: parent.width - 20px;
-                y: 12px;
+                x: parent.width - 17px;
+                y: 9px;
                 state: 0;
             }
             pencil := TouchArea {
-                x: parent.width - 30px;
+                x: parent.width - 26px;
                 y: 1px;
-                width: 29px;
-                height: 29px;
+                width: 25px;
+                height: 25px;
                 enabled: root.ready;
                 mouse-cursor: pointer;
                 clicked => { App.edit-preset(root.slot); }
@@ -155,17 +140,117 @@ component PresetCard inherits Rectangle {
     }
 }
 
-component Sidebar inherits Rectangle {
+component AdapterPicker inherits Rectangle {
+    private property <bool> ready: App.adapters.length > 0 && !App.busy;
+    height: 44px;
+    border-radius: Theme.radius;
+    border-width: scope.has-focus ? 2px : 1px;
+    border-color: scope.has-focus ? Theme.focus : Theme.field-line;
+    background: touch.has-hover ? Theme.hover : Theme.field;
+    accessible-role: combobox;
+    accessible-label: "어댑터";
+    accessible-value: App.current.name;
+    accessible-enabled: root.ready;
+    accessible-expandable: true;
+    accessible-action-expand => { popup.show(); }
+
+    function step(by: int) {
+        if App.adapter-index + by >= 0 && App.adapter-index + by < App.adapters.length {
+            App.select-adapter(App.adapters[App.adapter-index + by].id);
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 10px;
+        if App.has-adapter: VerticalLayout {
+            alignment: center;
+            Led { state: App.current.state; }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 1px;
+            horizontal-stretch: 1;
+            Label {
+                text: App.has-adapter ? App.current.name
+                    : App.adapters.length > 0 ? "어댑터를 선택하세요"
+                    : App.loaded ? "네트워크 어댑터가 없습니다" : "어댑터를 불러오는 중";
+                font-weight: 600;
+                overflow: elide;
+            }
+            Label {
+                text: App.has-adapter ? App.current.description
+                    : App.loaded && App.adapters.length == 0 ? "USB 어댑터를 꽂으면 자동으로 나타납니다" : "";
+                font-size: Theme.text-s;
+                color: Theme.ink-soft;
+                overflow: elide;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Icon { commands: Icons.chevron; tint: root.ready ? Theme.ink-soft : Theme.ink-faint; }
+        }
+    }
+
+    scope := FocusScope {
+        enabled: root.ready;
+        focus-on-click: false;
+        focus-on-tab-navigation: App.dialog == Dialog.none;
+        key-pressed(event) => {
+            if event.text == " " || event.text == "\n" { popup.show(); return accept; }
+            if event.text == Key.UpArrow { root.step(-1); return accept; }
+            if event.text == Key.DownArrow { root.step(1); return accept; }
+            reject
+        }
+    }
+    touch := TouchArea {
+        enabled: root.ready;
+        mouse-cursor: pointer;
+        clicked => { popup.show(); }
+    }
+
+    popup := PopupWindow {
+        y: root.height + 4px;
+        width: root.width;
+        height: min(8, App.adapters.length) * 46px + 10px;
+        close-policy: close-on-click-outside;
+        Rectangle {
+            background: Theme.raised;
+            border-radius: Theme.radius;
+            border-width: 1px;
+            border-color: Theme.field-line;
+            ScrollView {
+                x: 4px;
+                y: 5px;
+                width: parent.width - 8px;
+                height: parent.height - 10px;
+                horizontal-scrollbar-policy: always-off;
+                VerticalLayout {
+                    alignment: start;
+                    for item[i] in App.adapters: AdapterRow {
+                        item: item;
+                        selected: i == App.adapter-index;
+                        picked => { App.select-adapter(item.id); popup.close(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component TopBar inherits Rectangle {
     background: Theme.rail;
     private property <bool> free: App.dialog == Dialog.none;
 
-    VerticalLayout {
-        padding: 12px;
-        padding-top: 14px;
-        spacing: 8px;
-        HorizontalLayout {
-            padding-left: 12px;
-            Label { text: "어댑터"; font-weight: 600; horizontal-stretch: 1; }
+    HorizontalLayout {
+        padding: 8px;
+        padding-left: 16px;
+        spacing: 2px;
+        AdapterPicker { horizontal-stretch: 1; }
+        Rectangle { width: 4px; }
+        VerticalLayout {
+            alignment: center;
             Button {
                 kind: quiet;
                 icon: Icons.refresh;
@@ -174,29 +259,11 @@ component Sidebar inherits Rectangle {
                 clicked => { App.refresh(); }
             }
         }
-        if App.loaded && App.adapters.length == 0: Label {
-            text: "네트워크 어댑터가 없습니다.\nUSB 어댑터를 꽂으면 자동으로 나타납니다.";
-            color: Theme.ink-soft;
-            font-size: Theme.text-s;
-            wrap: word-wrap;
-            vertical-alignment: top;
-        }
-        ScrollView {
-            vertical-stretch: 1;
-            horizontal-scrollbar-policy: always-off;
-            VerticalLayout {
-                alignment: start;
-                spacing: 2px;
-                for item in App.adapters: AdapterRow {
-                    item: item;
-                    selected: App.has-adapter && item.name == App.current.name;
-                }
-            }
-        }
-        HorizontalLayout {
+        VerticalLayout {
+            alignment: center;
             settings := ContextMenuArea {
-                width: 34px;
-                height: 34px;
+                width: 32px;
+                height: 32px;
                 enabled: false;
                 Menu {
                     Menu {
@@ -219,10 +286,9 @@ component Sidebar inherits Rectangle {
                     icon: Icons.settings;
                     hint: "설정";
                     tab-stop: root.free;
-                    clicked => { settings.show({ x: 0px, y: 0px }); }
+                    clicked => { settings.show({ x: 0px, y: 32px }); }
                 }
             }
-            Rectangle { }
         }
     }
 }
@@ -230,11 +296,11 @@ component Sidebar inherits Rectangle {
 component Editor inherits VerticalLayout {
     in property <bool> editable: App.has-adapter && App.current.enabled && !App.busy;
     private property <bool> blocked: App.dialog != Dialog.none;
-    spacing: 14px;
+    spacing: 9px;
 
     HorizontalLayout {
-        spacing: 12px;
-        ip := Field {
+        spacing: 10px;
+        Field {
             label: "IP 주소";
             text <=> App.ip;
             enabled: root.editable;
@@ -255,6 +321,9 @@ component Editor inherits VerticalLayout {
             left => { App.subnet-left(); }
             accepted => { App.apply(); }
         }
+    }
+    HorizontalLayout {
+        spacing: 10px;
         Field {
             label: "기본 게이트웨이";
             text <=> App.gateway;
@@ -264,9 +333,6 @@ component Editor inherits VerticalLayout {
             edited(value) => { self.text = App.clean(value); App.form-edited(); }
             accepted => { App.apply(); }
         }
-    }
-    HorizontalLayout {
-        spacing: 12px;
         Field {
             label: "기본 DNS";
             text <=> App.dns1;
@@ -276,6 +342,9 @@ component Editor inherits VerticalLayout {
             edited(value) => { self.text = App.clean(value); App.form-edited(); }
             accepted => { App.apply(); }
         }
+    }
+    HorizontalLayout {
+        spacing: 10px;
         Field {
             label: "보조 DNS";
             text <=> App.dns2;
@@ -313,7 +382,7 @@ component Editor inherits VerticalLayout {
 }
 
 component StatusBar inherits Rectangle {
-    height: 34px;
+    height: 28px;
     background: Theme.rail;
     accessible-role: text;
     accessible-label: App.status;
@@ -330,9 +399,9 @@ component StatusBar inherits Rectangle {
         }
     }
     HorizontalLayout {
-        padding-left: 24px;
-        padding-right: 24px;
-        spacing: 9px;
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 8px;
         if App.tone != Tone.info && App.tone != Tone.busy: VerticalLayout {
             alignment: center;
             Rectangle {
@@ -359,10 +428,11 @@ export component MainWindow inherits Window {
     background: Theme.surface;
     default-font-family: Theme.font;
     default-font-size: Theme.text-m;
-    preferred-width: 880px;
-    preferred-height: 610px;
-    min-width: 800px;
-    min-height: 560px;
+    // 기본 크기는 v2 창에 맞췄다. app.rs의 DEFAULT_SIZE와 같아야 한다.
+    preferred-width: 400px;
+    preferred-height: 558px;
+    min-width: 390px;
+    min-height: 554px;
 
     private property <bool> dark: Theme.dark;
     changed dark => { App.dark-changed(self.dark); }
@@ -380,97 +450,65 @@ export component MainWindow inherits Window {
             reject
         }
 
-        HorizontalLayout {
-            Sidebar { width: 228px; }
+        VerticalLayout {
+            TopBar { vertical-stretch: 0; }
             VerticalLayout {
-                VerticalLayout {
-                    padding: 24px;
-                    padding-top: 18px;
-                    padding-bottom: 18px;
-                    vertical-stretch: 1;
+                padding: 16px;
+                padding-top: 10px;
+                padding-bottom: 12px;
+                vertical-stretch: 1;
 
-                    HorizontalLayout {
-                        spacing: 16px;
-                        height: 40px;
-                        VerticalLayout {
-                            alignment: center;
-                            spacing: 1px;
-                            horizontal-stretch: 1;
-                            Label {
-                                text: App.has-adapter ? App.current.name : "어댑터를 선택하세요";
-                                font-size: Theme.text-l;
-                                font-weight: 600;
-                                overflow: elide;
-                            }
-                            Label {
-                                text: App.current.description;
-                                font-size: Theme.text-s;
-                                color: Theme.ink-soft;
-                                overflow: elide;
-                            }
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            Toggle {
-                                text: "어댑터 사용";
-                                checked: App.current.enabled;
-                                enabled: App.has-adapter && !App.busy;
-                                tab-stop: App.dialog == Dialog.none;
-                                toggled => { App.toggle-adapter(); }
-                            }
+                HorizontalLayout {
+                    height: 36px;
+                    spacing: 5px;
+                    Label {
+                        text: App.current.ip != "" ? App.current.ip : "IP 없음";
+                        font-size: Theme.text-xl;
+                        font-weight: 600;
+                        letter-spacing: -0.5px;
+                        color: App.current.ip != "" ? Theme.ink : Theme.ink-faint;
+                    }
+                    VerticalLayout {
+                        alignment: end;
+                        padding-bottom: 6px;
+                        Label { text: App.current.prefix; font-size: Theme.text-l; color: Theme.ink-soft; }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    VerticalLayout {
+                        alignment: center;
+                        Toggle {
+                            text: "사용";
+                            checked: App.current.enabled;
+                            enabled: App.has-adapter && !App.busy;
+                            tab-stop: App.dialog == Dialog.none;
+                            toggled => { App.toggle-adapter(); }
                         }
                     }
+                }
+                Label {
+                    text: App.current.caption;
+                    height: 18px;
+                    font-size: Theme.text-s;
+                    color: Theme.ink-soft;
+                    overflow: elide;
+                }
+                Rectangle { height: 10px; }
 
-                    HorizontalLayout {
-                        padding-top: 14px;
-                        padding-bottom: 18px;
-                        spacing: 5px;
-                        HorizontalLayout {
-                            horizontal-stretch: 1;
-                            alignment: start;
-                            spacing: 5px;
-                            address := Label {
-                                text: App.current.ip != "" ? App.current.ip : "IP 없음";
-                                font-size: Theme.text-xl;
-                                font-weight: 600;
-                                letter-spacing: -0.6px;
-                                color: App.current.ip != "" ? Theme.ink : Theme.ink-faint;
-                                height: 42px;
-                            }
-                            VerticalLayout {
-                                alignment: end;
-                                padding-bottom: 7px;
-                                Label { text: App.current.prefix; font-size: 17px; color: Theme.ink-soft; }
-                            }
-                        }
-                        VerticalLayout {
-                            alignment: end;
-                            padding-bottom: 8px;
-                            HorizontalLayout {
-                                alignment: end;
-                                spacing: 8px;
-                                VerticalLayout {
-                                    alignment: center;
-                                    if App.has-adapter: Led { state: App.current.state; }
-                                }
-                                Label { text: App.current.caption; color: Theme.ink-soft; }
-                            }
-                        }
+                Editor { }
+
+                HorizontalLayout {
+                    height: 36px;
+                    spacing: 8px;
+                    Label {
+                        text: App.form-message != "" ? App.form-message : "프리셋";
+                        color: App.form-message != "" ? Theme.fail : Theme.ink;
+                        font-weight: App.form-message != "" ? 400 : 600;
+                        horizontal-stretch: 1;
+                        overflow: elide;
                     }
-
-                    Editor { }
-
-                    HorizontalLayout {
-                        padding-top: 10px;
-                        height: 44px;
-                        spacing: 12px;
-                        Label {
-                            text: App.form-message;
-                            color: Theme.fail;
-                            horizontal-stretch: 1;
-                            overflow: elide;
-                        }
-                        if App.undo-hint != "": Button {
+                    if App.undo-hint != "" && App.form-message == "": VerticalLayout {
+                        alignment: center;
+                        Button {
                             kind: quiet;
                             icon: Icons.undo;
                             text: App.undo-hint;
@@ -479,36 +517,24 @@ export component MainWindow inherits Window {
                             clicked => { App.undo(); }
                         }
                     }
+                }
 
-                    Rectangle { height: 1px; background: Theme.line; }
-
-                    HorizontalLayout {
-                        padding-top: 14px;
-                        padding-bottom: 10px;
-                        spacing: 10px;
-                        Label { text: "프리셋"; font-weight: 600; }
-                        Label {
-                            text: "누르면 바로 적용됩니다";
-                            font-size: Theme.text-s;
-                            color: Theme.ink-soft;
-                            horizontal-stretch: 1;
-                        }
-                    }
-                    grid := Rectangle {
-                        vertical-stretch: 1;
-                        min-height: 168px;
-                        for item[i] in App.presets: PresetCard {
-                            x: mod(i, 4) * (self.width + 8px);
-                            y: floor(i / 4) * (self.height + 8px);
-                            width: (grid.width - 24px) / 4;
-                            height: min(76px, (grid.height - 16px) / 3);
-                            item: item;
-                            slot: i;
-                        }
+                grid := Rectangle {
+                    private property <int> columns: self.width >= 560px ? 4 : 3;
+                    private property <int> rows: 12 / self.columns;
+                    vertical-stretch: 1;
+                    min-height: 170px;
+                    for item[i] in App.presets: PresetCard {
+                        x: mod(i, grid.columns) * (self.width + 6px);
+                        y: floor(i / grid.columns) * (self.height + 6px);
+                        width: (grid.width - (grid.columns - 1) * 6px) / grid.columns;
+                        height: min(64px, (grid.height - (grid.rows - 1) * 6px) / grid.rows);
+                        item: item;
+                        slot: i;
                     }
                 }
-                StatusBar { }
             }
+            StatusBar { }
         }
     }
 

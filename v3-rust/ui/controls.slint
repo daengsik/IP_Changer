@@ -57,8 +57,8 @@ export component Button {
     in property <string> hint;
     callback clicked;
 
-    height: 34px;
-    min-width: root.text == "" ? 34px : 72px;
+    height: 32px;
+    min-width: root.text == "" ? 32px : 72px;
     accessible-role: button;
     accessible-label: root.text == "" ? root.hint : root.text;
     accessible-enabled: root.enabled;
@@ -81,7 +81,7 @@ export component Button {
         animate background { duration: Theme.quick; }
 
         HorizontalLayout {
-            padding-left: root.text == "" ? 9px : 14px;
+            padding-left: root.text == "" ? 8px : 14px;
             padding-right: self.padding-left;
             spacing: 7px;
             alignment: center;
@@ -213,7 +213,7 @@ export component Field {
             color: root.invalid ? Theme.fail : Theme.ink-soft;
         }
         box := Rectangle {
-            height: 34px;
+            height: 32px;
             border-radius: Theme.radius;
             background: root.enabled ? Theme.field : transparent;
             border-width: input.has-focus || root.invalid ? 2px : 1px;

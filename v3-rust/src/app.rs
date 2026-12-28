@@ -22,7 +22,7 @@ use crate::store::{CloseAction, Preset, Store, ThemeMode, WindowRect};
 use crate::worker::{ApplyRequest, Command, Event, LeaseEvent, Operation, Worker};
 use crate::{AdapterItem, App, Current, Dialog, MainWindow, PresetItem, Tone, Tray};
 
-const DEFAULT_SIZE: (f32, f32) = (880.0, 610.0);
+const DEFAULT_SIZE: (f32, f32) = (400.0, 558.0);
 
 thread_local! {
     static CONTROLLER: RefCell<Option<Rc<Controller>>> = const { RefCell::new(None) };
@@ -232,6 +232,8 @@ impl Controller {
             state: led(a, waiting(a)),
         });
         app.set_adapters(ModelRc::new(VecModel::from_iter(rows)));
+        let index = state.adapters.iter().position(|a| Some(&a.guid) == state.selected.as_ref());
+        app.set_adapter_index(index.map_or(-1, |i| i as i32));
         app.set_loaded(state.loaded);
         app.set_has_adapter(current.is_some());
         app.set_current(current.map_or_else(Current::default, |a| {

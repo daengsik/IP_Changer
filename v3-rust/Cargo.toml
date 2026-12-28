@@ -53,6 +53,10 @@ windows-sys = { version = "0.61", features = [
 slint-build = "1.19"
 winresource = "0.1"
 
+# 쓰지 않는 언어의 줄바꿈 사전 3MB를 뺀 사본. tools/trim_icu.py가 만든다.
+[patch.crates-io]
+icu_segmenter_data = { path = "vendor/icu_segmenter_data" }
+
 [profile.release]
 opt-level = "s"
 lto = "fat"

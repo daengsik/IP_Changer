@@ -23,7 +23,7 @@ component Sheet inherits Rectangle {
         }
 
         Rectangle {
-            width: root.sheet-width;
+            width: min(root.sheet-width, parent.width - 24px);
             height: layout.preferred-height;
             x: (parent.width - self.width) / 2;
             y: max(16px, (parent.height - self.height) * 0.42);
@@ -36,8 +36,8 @@ component Sheet inherits Rectangle {
             accessible-label: root.title;
 
             layout := VerticalLayout {
-                padding: 22px;
-                spacing: 16px;
+                padding: 18px;
+                spacing: 14px;
                 Label { text: root.title; font-size: 17px; font-weight: 600; wrap: word-wrap; }
                 @children
             }
