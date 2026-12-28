@@ -1,0 +1,56 @@
+name: v3 on Windows
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: build.bat
+        shell: cmd
+        run: call v3-rust\build.bat < nul
+      - name: Run the EXE
+        shell: powershell
+        run: v3-rust\tools\smoke.ps1 -Exe v3-rust\dist\IPChanger.exe
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: msvc
+          path: |
+            smoke
+            v3-rust/dist/IPChanger.exe
+  windows-2022:
+    needs: build
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: msvc
+          path: built
+      - name: Run the EXE
+        shell: powershell
+        run: v3-rust\tools\smoke.ps1 -Exe built\v3-rust\dist\IPChanger.exe
+  tests:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tests
+        shell: powershell
+        working-directory: v3-rust
+        run: cargo test --lib --locked
+      - name: Real adapter
+        shell: powershell
+        working-directory: v3-rust
+        run: |
+          foreach ($n in "ipc-a", "ipc-b") { New-VMSwitch -Name $n -SwitchType Internal | Out-Null }
+          Start-Sleep 3
+          Get-NetAdapter | Format-Table Name, Status, ifIndex | Out-String
+          $env:IPCHANGER_TEST_ADAPTER = "vEthernet (ipc-a)"
+          $env:IPCHANGER_TEST_OTHER = "vEthernet (ipc-b)"
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          cargo test --lib --locked -- --ignored --nocapture real_adapter

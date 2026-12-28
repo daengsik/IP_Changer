@@ -5,7 +5,7 @@ Windows에서 이더넷 어댑터의 IP를 프리셋 12개로 바꾸는 프로�
 | | v2 (Python) | v3 (Rust) |
 |---|---|---|
 | 폴더 | [`v2-python/`](v2-python/) | [`v3-rust/`](v3-rust/) |
-| 상태 | 릴리스된 버전 | 새로 만든 버전. **실제 Windows 검증 전** |
+| 상태 | 릴리스된 버전 | 새로 만든 버전. **실제 PC에서 확인 중** |
 | 언어, 화면 | Python, ttkbootstrap | Rust, Slint |
 | 어댑터 조회 | PowerShell | Windows API와 레지스트리 |
 | IP 변경 | PowerShell | `netsh` 한 번. 결과가 다르면 PowerShell로 다시 시도 |
@@ -13,7 +13,7 @@ Windows에서 이더넷 어댑터의 IP를 프리셋 12개로 바꾸는 프로�
 | 화면 구성 | 수동 설정 탭, 프리셋 탭 | 어댑터 목록, 현재 IP, 입력란, 프리셋이 한 화면 |
 | 실행 파일 | `v2-python/dist/IPChanger.exe` | `v3-rust/dist/IPChanger.exe` |
 
-지금 바로 업무에 쓴다면 v2를 권합니다. v3는 [확인할 항목](v3-rust/README.md#windows에서-확인할-항목)을 실제 PC에서 통과한 뒤에 옮기세요.
+v3는 GitHub의 Windows 서버에서 실행과 IP 변경을 시험했습니다. 실제 랜 카드에서는 아직 확인하지 않았으니 [확인할 항목](v3-rust/README.md#windows에서-확인할-항목)을 통과할 때까지는 v2를 함께 두세요.
 
 ## 두 버전을 함께 둘 때
 

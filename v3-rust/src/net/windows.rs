@@ -828,4 +828,82 @@ mod tests {
         assert_eq!(base64(b"ab"), "YWI=");
         assert_eq!(base64(b"abc"), "YWJj");
     }
+
+    /// 실제 어댑터의 설정을 바꾼다. 버려도 되는 가상 어댑터의 이름을 환경 변수로 줄 때만 실행한다.
+    #[test]
+    #[ignore = "IPCHANGER_TEST_ADAPTER에 지정한 어댑터의 설정을 바꾼다"]
+    fn real_adapter_round_trip() {
+        let name = std::env::var("IPCHANGER_TEST_ADAPTER").expect("시험할 어댑터 이름");
+        let net = WindowsNet::new();
+        let find = || {
+            let all = net.snapshot().unwrap();
+            all.iter()
+                .find(|a| a.name == name)
+                .unwrap_or_else(|| panic!("{name} 없음: {all:#?}"))
+                .clone()
+        };
+        let native = |label: &str, run: &dyn Fn() -> Result<Applied>| {
+            let started = Instant::now();
+            let applied = run().unwrap_or_else(|e| panic!("{label}: {e:?}"));
+            println!("{label}: {} ms {applied:?}", started.elapsed().as_millis());
+            assert_eq!(applied.engine, Engine::Native, "{label}: {}", applied.note);
+        };
+        println!("시작: {:#?}", net.snapshot().unwrap());
+
+        let plan = |last, dns| StaticPlan {
+            ip: Ipv4Addr::new(10, 99, 88, last),
+            prefix: 24,
+            gateway: Some(Ipv4Addr::new(10, 99, 88, 1)),
+            dns,
+        };
+        let dns = vec![Ipv4Addr::new(10, 99, 88, 1), Ipv4Addr::new(8, 8, 8, 8)];
+        native("고정 IP", &|| {
+            net.apply_static(&find(), &plan(10, DnsPlan::Replace(dns.clone())))
+        });
+        native("DNS 유지", &|| net.apply_static(&find(), &plan(11, DnsPlan::Keep)));
+        let config = find().config.unwrap();
+        assert_eq!(config.ip, Some(Ipv4Addr::new(10, 99, 88, 11)));
+        assert_eq!((config.prefix, config.dhcp), (24, false));
+        assert_eq!(config.gateway, Some(Ipv4Addr::new(10, 99, 88, 1)));
+        assert_eq!(config.dns, dns);
+
+        native("끄기", &|| net.set_enabled(&find(), false));
+        assert_eq!(find().link, LinkState::Disabled);
+        native("켜기", &|| net.set_enabled(&find(), true));
+        assert_ne!(find().link, LinkState::Disabled);
+        native("꺼진 뒤 고정 IP", &|| {
+            net.set_enabled(&find(), false)?;
+            net.apply_static(&find(), &plan(12, DnsPlan::Replace(vec![])))
+        });
+
+        native("DHCP", &|| net.apply_dhcp(&find()));
+        assert!(find().config.unwrap().dhcp);
+        let other = std::env::var("IPCHANGER_TEST_OTHER").expect("같은 IP를 줄 다른 어댑터 이름");
+        let other = || net.snapshot().unwrap().into_iter().find(|a| a.name == other).unwrap();
+        for disabled in [false, true] {
+            native("다른 어댑터에 고정 IP", &|| {
+                net.apply_static(&other(), &plan(20, DnsPlan::Keep))
+            });
+            if disabled {
+                native("다른 어댑터 끄기", &|| net.set_enabled(&other(), false));
+            }
+            native("겹치는 IP", &|| {
+                let applied = net.apply_static(&find(), &plan(20, DnsPlan::Keep))?;
+                assert_eq!(applied.released, [other().name]);
+                Ok(applied)
+            });
+            native("겹침 정리 뒤 이동", &|| {
+                net.apply_static(&find(), &plan(12, DnsPlan::Keep))
+            });
+            if disabled {
+                native("다른 어댑터 켜기", &|| net.set_enabled(&other(), true));
+            }
+            sleep(Duration::from_secs(1));
+            let ip = other().config.and_then(|c| c.ip);
+            assert_ne!(ip, Some(plan(20, DnsPlan::Keep).ip), "꺼짐={disabled}");
+        }
+
+        net.static_powershell(&find(), &plan(13, DnsPlan::Keep)).expect("PowerShell 고정 IP");
+        assert_eq!(static_mismatch(&find().guid, &plan(13, DnsPlan::Keep)), None);
+    }
 }
