@@ -1,0 +1,316 @@
+import { Theme } from "theme.slint";
+
+// 아이콘 도형은 Lucide(ISC 라이선스)에서 가져왔다.
+export global Icons {
+    out property <string> refresh: "M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5";
+    out property <string> settings: "M21 5h-7M10 5H3M21 12h-9M8 12H3M21 19h-5M12 19H3M14 3v4M8 10v4M16 17v4";
+    out property <string> edit: "M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497zM15 5l4 4";
+    out property <string> chevron: "M6 9l6 6 6-6";
+    out property <string> undo: "M9 14L4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11";
+    out property <string> check: "M20 6L9 17l-5-5";
+}
+
+export component Icon inherits Path {
+    in property <color> tint: Theme.ink-soft;
+    width: 16px;
+    height: 16px;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    stroke: root.tint;
+    stroke-width: 1.4px;
+    fill: transparent;
+    stroke-line-cap: round;
+}
+
+export component Label inherits Text {
+    font-family: Theme.font;
+    font-size: Theme.text-m;
+    color: Theme.ink;
+    vertical-alignment: center;
+}
+
+component FocusRing inherits Rectangle {
+    in property <bool> shown;
+    in property <length> radius: Theme.radius;
+    if root.shown: Rectangle {
+        x: -3px;
+        y: -3px;
+        width: root.width + 6px;
+        height: root.height + 6px;
+        border-radius: root.radius + 3px;
+        border-width: 2px;
+        border-color: Theme.focus;
+    }
+}
+
+export enum ButtonKind { primary, secondary, quiet }
+
+export component Button {
+    forward-focus: scope;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    in property <string> text;
+    in property <string> icon;
+    in property <ButtonKind> kind: ButtonKind.secondary;
+    in property <bool> enabled: true;
+    in property <bool> tab-stop: true;
+    in property <string> hint;
+    callback clicked;
+
+    height: 34px;
+    min-width: root.text == "" ? 34px : 72px;
+    accessible-role: button;
+    accessible-label: root.text == "" ? root.hint : root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.clicked(); }
+
+    private property <bool> primary: root.kind == ButtonKind.primary;
+    private property <color> ink: !root.enabled ? Theme.ink-faint : root.primary ? Theme.on-primary : Theme.ink;
+
+    FocusRing { shown: scope.has-focus && root.enabled; }
+
+    face := Rectangle {
+        border-radius: Theme.radius;
+        border-width: root.kind == ButtonKind.secondary || (root.primary && !root.enabled) ? 1px : 0px;
+        border-color: root.enabled ? Theme.field-line : Theme.line;
+        background: !root.enabled ? transparent
+            : root.primary ? (touch.has-hover && !touch.pressed ? Theme.primary-hover : Theme.primary)
+            : touch.pressed ? Theme.selected
+            : touch.has-hover ? Theme.hover
+            : transparent;
+        animate background { duration: Theme.quick; }
+
+        HorizontalLayout {
+            padding-left: root.text == "" ? 9px : 14px;
+            padding-right: self.padding-left;
+            spacing: 7px;
+            alignment: center;
+            if root.icon != "": VerticalLayout {
+                alignment: center;
+                Icon { commands: root.icon; tint: root.ink; }
+            }
+            if root.text != "": Label {
+                text: root.text;
+                color: root.ink;
+                font-weight: root.primary ? 600 : 400;
+            }
+        }
+    }
+
+    scope := FocusScope {
+        enabled: root.enabled;
+        focus-on-tab-navigation: root.tab-stop;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == " " || event.text == "\n" {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        if root.hint != "": Tooltip { text: @markdown("\{root.hint}"); }
+    }
+
+}
+
+export component Toggle {
+    in property <string> text;
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    in property <bool> tab-stop: true;
+    callback toggled;
+
+    height: 24px;
+    horizontal-stretch: 0;
+    accessible-role: switch;
+    accessible-label: root.text;
+    accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.toggled(); }
+
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: end;
+        Label { text: root.text; color: Theme.ink-soft; font-size: Theme.text-s; }
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 36px;
+                height: 20px;
+                FocusRing { shown: scope.has-focus; radius: 10px; }
+                Rectangle {
+                    border-radius: 10px;
+                    background: root.checked ? Theme.primary : Theme.field-line;
+                    opacity: root.enabled ? 1 : 0.45;
+                    animate background { duration: Theme.quick; }
+                    Rectangle {
+                        width: 14px;
+                        height: 14px;
+                        y: 3px;
+                        x: root.checked ? parent.width - self.width - 3px : 3px;
+                        border-radius: 7px;
+                        background: root.checked ? Theme.on-primary : Theme.surface;
+                        animate x { duration: 140ms; easing: ease-out; }
+                    }
+                }
+            }
+        }
+    }
+
+    scope := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        focus-on-tab-navigation: root.tab-stop;
+        key-pressed(event) => {
+            if event.text == " " || event.text == "\n" {
+                root.toggled();
+                return accept;
+            }
+            reject
+        }
+    }
+
+    TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
+    }
+}
+
+export component Field {
+    forward-focus: input;
+    horizontal-stretch: 1;
+    vertical-stretch: 0;
+    min-width: 120px;
+    preferred-width: 120px;
+    in property <string> label;
+    in-out property <string> text;
+    in property <string> placeholder;
+    in property <bool> enabled: true;
+    // 대화상자가 떠 있는 동안 모양은 그대로 두고 입력만 막는다.
+    in property <bool> blocked;
+    in property <bool> invalid;
+    in property <[string]> options;
+    callback edited(string);
+    callback accepted;
+    callback left;
+
+    accessible-role: groupbox;
+    accessible-label: root.label;
+
+
+    VerticalLayout {
+        spacing: 5px;
+        Label {
+            text: root.label;
+            font-size: Theme.text-s;
+            color: root.invalid ? Theme.fail : Theme.ink-soft;
+        }
+        box := Rectangle {
+            height: 34px;
+            border-radius: Theme.radius;
+            background: root.enabled ? Theme.field : transparent;
+            border-width: input.has-focus || root.invalid ? 2px : 1px;
+            border-color: root.invalid ? Theme.fail : input.has-focus ? Theme.focus : root.enabled ? Theme.field-line : Theme.line;
+
+            Label {
+                x: 11px;
+                visible: input.text == "" && input.preedit-text == "";
+                text: root.placeholder;
+                color: Theme.ink-faint;
+            }
+            Rectangle {
+                x: 11px;
+                width: parent.width - 22px - (root.options.length > 0 ? 22px : 0px);
+                clip: true;
+                input := TextInput {
+                    width: max(parent.width, self.preferred-width);
+                    font-family: Theme.font;
+                    font-size: Theme.text-l;
+                    color: root.enabled ? Theme.ink : Theme.ink-faint;
+                    selection-background-color: Theme.focus;
+                    selection-foreground-color: Theme.dark ? #101214 : #FFFFFF;
+                    vertical-alignment: center;
+                    enabled: root.enabled && !root.blocked;
+                    text <=> root.text;
+                    accessible-label: root.label;
+                    edited => { root.edited(self.text); }
+                    accepted => { root.accepted(); }
+                    changed has-focus => {
+                        if self.has-focus { self.select-all(); } else { self.clear-selection(); root.left(); }
+                    }
+                    cursor-position-changed(position) => {
+                        if position.x + self.x < 0px {
+                            self.x = -position.x;
+                        } else if position.x + self.x > parent.width - 2px {
+                            self.x = parent.width - position.x - 2px;
+                        }
+                    }
+                }
+            }
+            if root.options.length > 0: TouchArea {
+                x: parent.width - 32px;
+                width: 32px;
+                enabled: root.enabled && !root.blocked;
+                mouse-cursor: pointer;
+                clicked => { popup.show(); }
+                Icon { commands: Icons.chevron; tint: root.enabled ? Theme.ink-soft : Theme.ink-faint; }
+            }
+        }
+    }
+
+    popup := PopupWindow {
+        x: 0px;
+        y: root.height + 4px;
+        width: root.width;
+        height: root.options.length * 32px + 8px;
+        Rectangle {
+            background: Theme.raised;
+            border-radius: Theme.radius;
+            border-width: 1px;
+            border-color: Theme.field-line;
+            VerticalLayout {
+                padding: 4px;
+                for option in root.options: Rectangle {
+                    height: 32px;
+                    border-radius: 4px;
+                    background: pick.has-hover ? Theme.hover : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        Label { text: option; horizontal-stretch: 1; }
+                        if option == root.text: VerticalLayout {
+                            alignment: center;
+                            Icon { commands: Icons.check; tint: Theme.ink; }
+                        }
+                    }
+                    pick := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.text = option;
+                            root.edited(option);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// 링크 LED. state: 0 연결됨, 1 끊김, 2 사용 안 함, 3 기다리는 중
+export component Led inherits Rectangle {
+    in property <int> state;
+    width: 8px;
+    height: 8px;
+    border-radius: 4px;
+    background: root.state == 0 ? Theme.link : root.state == 3 ? Theme.wait : transparent;
+    border-width: root.state == 1 || root.state == 2 ? 1.5px : 0px;
+    border-color: root.state == 1 ? Theme.ink-faint : Theme.field-line;
+    accessible-role: none;
+}

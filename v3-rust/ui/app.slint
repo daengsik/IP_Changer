@@ -1,0 +1,94 @@
+export struct AdapterItem {
+    id: string,
+    name: string,
+    caption: string,
+    state: int,
+}
+
+export struct PresetItem {
+    name: string,
+    ip: string,
+    filled: bool,
+    active: bool,
+}
+
+export struct Current {
+    name: string,
+    description: string,
+    state: int,
+    enabled: bool,
+    ip: string,
+    prefix: string,
+    caption: string,
+}
+
+export enum Dialog { none, preset, confirm, error, close }
+export enum Tone { info, busy, good, warn, bad }
+
+// Rust 쪽과 화면이 주고받는 유일한 창구.
+export global App {
+    in property <[AdapterItem]> adapters;
+    in property <[PresetItem]> presets;
+    in property <[string]> subnets;
+    in property <Current> current;
+    in property <bool> has-adapter;
+    in property <bool> loaded;
+    in property <bool> busy;
+    in property <string> undo-hint;
+
+    in-out property <string> ip;
+    in-out property <string> subnet;
+    in-out property <string> gateway;
+    in-out property <string> dns1;
+    in-out property <string> dns2;
+    // 0 없음, 1 IP, 2 서브넷, 3 게이트웨이, 4 기본 DNS, 5 보조 DNS
+    in-out property <int> bad-field;
+    in-out property <string> form-message;
+
+    in property <string> status;
+    in property <string> status-time;
+    in property <Tone> tone;
+
+    in-out property <Dialog> dialog: Dialog.none;
+    in property <string> dialog-title;
+    in property <string> dialog-body;
+    in property <string> dialog-hint;
+    in property <string> dialog-detail;
+    in property <string> dialog-accept;
+
+    in-out property <int> edit-slot;
+    in-out property <string> edit-name;
+    in-out property <string> edit-ip;
+    in-out property <string> edit-subnet;
+    in-out property <string> edit-gateway;
+    in-out property <string> edit-dns;
+    in-out property <int> edit-bad-field;
+    in-out property <string> edit-message;
+
+    in-out property <int> theme-mode;
+    in-out property <int> close-mode;
+
+    callback select-adapter(string);
+    callback toggle-adapter;
+    callback refresh;
+    callback apply;
+    callback dhcp;
+    callback undo;
+    callback form-edited;
+    callback subnet-left;
+    pure callback clean(string) -> string;
+
+    callback apply-preset(int);
+    callback edit-preset(int);
+    callback fill-preset(int);
+    callback clear-preset(int);
+    callback save-edit;
+    callback edit-from-current;
+
+    callback confirm-accepted;
+    callback close-chosen(int, bool);
+    callback set-theme(int);
+    callback set-close-mode(int);
+    callback open-data-folder;
+    callback dark-changed(bool);
+}

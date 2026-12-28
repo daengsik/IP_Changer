@@ -1,0 +1,42 @@
+# IP Changer
+
+Windows에서 이더넷 어댑터의 IP를 프리셋 12개로 바꾸는 프로그램입니다. 이 저장소에는 두 버전이 있습니다.
+
+| | v2 (Python) | v3 (Rust) |
+|---|---|---|
+| 폴더 | [`v2-python/`](v2-python/) | [`v3-rust/`](v3-rust/) |
+| 상태 | 릴리스된 버전 | 새로 만든 버전. **실제 Windows 검증 전** |
+| 언어, 화면 | Python, ttkbootstrap | Rust, Slint |
+| 어댑터 조회 | PowerShell | Windows API와 레지스트리 |
+| IP 변경 | PowerShell | `netsh` 한 번. 결과가 다르면 PowerShell로 다시 시도 |
+| 상주 프로세스 | 앱과 PowerShell | 앱 하나 |
+| 화면 구성 | 수동 설정 탭, 프리셋 탭 | 어댑터 목록, 현재 IP, 입력란, 프리셋이 한 화면 |
+| 실행 파일 | `v2-python/dist/IPChanger.exe` | `v3-rust/dist/IPChanger.exe` |
+
+지금 바로 업무에 쓴다면 v2를 권합니다. v3는 [확인할 항목](v3-rust/README.md#windows에서-확인할-항목)을 실제 PC에서 통과한 뒤에 옮기세요.
+
+## 두 버전을 함께 둘 때
+
+- 프리셋, 설정, 변경 이력을 `%APPDATA%\IPChanger`에서 함께 씁니다. v2에서 만든 프리셋이 v3에 그대로 나오고, 반대도 같습니다.
+- 동시에 실행할 수는 없습니다. 트레이에 남아 있는 버전을 먼저 종료하세요.
+- 두 버전 모두 설치가 필요 없고, 실행할 때 관리자 권한을 요청합니다.
+
+## v2 (Python)
+
+PowerShell 세션을 켜 둔 채 명령을 보내는 방식입니다.
+
+- 다운로드: [최신 릴리스](https://github.com/daengsik/IP_Changer/releases/latest)
+- 빌드: Python 3.10 이상을 설치하고 `v2-python\build.bat`을 실행합니다.
+- 사용법, 설정 키, 변경 이력: [v2-python/README.md](v2-python/README.md)
+
+## v3 (Rust)
+
+PowerShell을 기다리는 시간을 없애려고 처음부터 다시 만들었습니다. 기능 범위는 v2와 같습니다.
+
+![v3 밝은 테마](v3-rust/docs/light.png)
+
+- 실행 파일: [`v3-rust/dist/IPChanger.exe`](v3-rust/dist/IPChanger.exe) (64비트 Windows 10 이상)
+- 빌드: Rust를 설치하고 `v3-rust\build.bat`을 실행합니다.
+- 동작 방식, 구조, 라이선스: [v3-rust/README.md](v3-rust/README.md)
+
+[![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev)
