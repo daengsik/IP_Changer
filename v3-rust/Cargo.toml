@@ -1,0 +1,65 @@
+[package]
+name = "ipchanger"
+version = "3.0.0"
+edition = "2021"
+rust-version = "1.92"
+description = "Windows 이더넷 IP 변경 도구 (네이티브 버전)"
+publish = false
+
+[lib]
+name = "ipchanger"
+path = "src/lib.rs"
+
+[[bin]]
+name = "IPChanger"
+path = "src/main.rs"
+
+[dependencies]
+slint = { version = "1.19", default-features = false, features = [
+    "compat-1-2",
+    "std",
+    "backend-winit",
+    "renderer-software",
+    "software-renderer-path",
+    "accessibility",
+    "system-tray",
+    "raw-window-handle-06",
+] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-registry = "0.6"
+raw-window-handle = "0.6"
+windows-sys = { version = "0.61", features = [
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+slint-build = "1.19"
+winresource = "0.1"
+
+# 쓰지 않는 언어의 줄바꿈 사전 3MB를 뺀 사본. tools/trim_icu.py가 만든다.
+[patch.crates-io]
+icu_segmenter_data = { path = "vendor/icu_segmenter_data" }
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

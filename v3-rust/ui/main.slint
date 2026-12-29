@@ -1,0 +1,610 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Button, ButtonKind, CellFace, FieldCell, Icon, Icons, Label, Led, Panel, Segmented, Toggle, ValueInput } from "controls.slint";
+import { AdapterItem, App, Current, Dialog, PresetItem, Tone } from "app.slint";
+import { Dialogs } from "dialogs.slint";
+import { Tray } from "tray.slint";
+export { App, Theme, Tray, Dialog, Tone, AdapterItem, PresetItem, Current }
+
+component AdapterRow inherits Rectangle {
+    in property <AdapterItem> item;
+    in property <bool> selected;
+    callback picked;
+    callback toggled;
+    height: 50px;
+    accessible-role: list-item;
+    accessible-label: root.item.name + ", " + root.item.caption;
+    accessible-item-selected: root.selected;
+    accessible-action-default => { root.picked(); }
+
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.picked(); } }
+    Rectangle {
+        border-radius: Theme.radius;
+        background: root.selected ? Theme.selected : touch.has-hover ? Theme.hover : transparent;
+    }
+    HorizontalLayout {
+        padding-left: 11px;
+        padding-right: 10px;
+        spacing: 11px;
+        VerticalLayout {
+            alignment: center;
+            Led { state: root.item.state; }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 1px;
+            horizontal-stretch: 1;
+            Label {
+                text: root.item.name;
+                font-weight: root.selected ? 600 : 400;
+                color: root.item.enabled ? Theme.ink : Theme.ink-faint;
+                overflow: elide;
+            }
+            Label {
+                text: root.item.caption;
+                font-size: Theme.text-s;
+                color: Theme.ink-soft;
+                overflow: elide;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Toggle {
+                name: root.item.name + " 사용";
+                checked: root.item.enabled;
+                toggled => { root.toggled(); }
+            }
+        }
+    }
+}
+
+component AdapterPicker inherits Rectangle {
+    private property <bool> ready: App.adapters.length > 0 && !App.busy;
+    accessible-role: combobox;
+    accessible-label: "어댑터";
+    accessible-value: App.current.name;
+    accessible-enabled: root.ready;
+    accessible-expandable: true;
+    accessible-action-expand => { popup.show(); }
+
+    function step(by: int) {
+        if App.adapter-index + by >= 0 && App.adapter-index + by < App.adapters.length {
+            App.select-adapter(App.adapters[App.adapter-index + by].id);
+        }
+    }
+
+    Rectangle {
+        border-radius: Theme.radius;
+        border-width: scope.has-focus ? 2px : 0px;
+        border-color: Theme.focus;
+        background: touch.has-hover ? Theme.selected : transparent;
+        animate background { duration: Theme.quick; }
+    }
+    HorizontalLayout {
+        padding-left: Theme.inset;
+        padding-right: 8px;
+        spacing: 11px;
+        if App.has-adapter: VerticalLayout {
+            alignment: center;
+            Led { state: App.current.state; }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 1px;
+            horizontal-stretch: 1;
+            HorizontalLayout {
+                alignment: start;
+                spacing: 5px;
+                Label {
+                    text: App.has-adapter ? App.current.name
+                        : App.adapters.length > 0 ? "어댑터를 선택하세요"
+                        : App.loaded ? "네트워크 어댑터가 없습니다" : "어댑터를 불러오는 중";
+                    font-size: Theme.text-l;
+                    font-weight: 600;
+                    max-width: root.width - 74px;
+                    overflow: elide;
+                }
+                if App.adapters.length > 0: VerticalLayout {
+                    alignment: center;
+                    Icon { width: 14px; height: 14px; commands: Icons.chevron; }
+                }
+            }
+            Label {
+                text: App.has-adapter ? App.current.caption
+                    : App.loaded && App.adapters.length == 0 ? "USB 어댑터를 꽂으면 자동으로 나타납니다" : "";
+                font-size: Theme.text-s;
+                color: Theme.ink-soft;
+                overflow: elide;
+            }
+        }
+    }
+
+    scope := FocusScope {
+        enabled: root.ready;
+        focus-on-click: false;
+        focus-on-tab-navigation: App.dialog == Dialog.none;
+        key-pressed(event) => {
+            if event.text == " " || event.text == "\n" { popup.show(); return accept; }
+            if event.text == Key.UpArrow { root.step(-1); return accept; }
+            if event.text == Key.DownArrow { root.step(1); return accept; }
+            reject
+        }
+    }
+    touch := TouchArea {
+        enabled: root.ready;
+        mouse-cursor: pointer;
+        clicked => { popup.show(); }
+    }
+
+    popup := PopupWindow {
+        x: 0px;
+        y: root.height + 2px;
+        width: root.width;
+        height: min(7, App.adapters.length) * 50px + 10px;
+        close-policy: close-on-click-outside;
+        Rectangle {
+            background: Theme.raised;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: Theme.field-line;
+            ScrollView {
+                x: 5px;
+                y: 5px;
+                width: parent.width - 10px;
+                height: parent.height - 10px;
+                horizontal-scrollbar-policy: always-off;
+                VerticalLayout {
+                    alignment: start;
+                    for item[i] in App.adapters: AdapterRow {
+                        item: item;
+                        selected: i == App.adapter-index;
+                        picked => { App.select-adapter(item.id); popup.close(); }
+                        toggled => { App.toggle-adapter(item.id); popup.close(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component SettingsButton inherits Rectangle {
+    settings := ContextMenuArea {
+        enabled: false;
+        Menu {
+            MenuItem { title: "새로고침 (F5)"; activated => { App.refresh(); } }
+            MenuSeparator { }
+            Menu {
+                title: "테마";
+                MenuItem { title: "Windows 설정 따름"; checkable: true; checked: App.theme-mode == 0; activated => { App.set-theme(0); } }
+                MenuItem { title: "밝게"; checkable: true; checked: App.theme-mode == 1; activated => { App.set-theme(1); } }
+                MenuItem { title: "어둡게"; checkable: true; checked: App.theme-mode == 2; activated => { App.set-theme(2); } }
+            }
+            Menu {
+                title: "창을 닫을 때";
+                MenuItem { title: "매번 묻기"; checkable: true; checked: App.close-mode == 0; activated => { App.set-close-mode(0); } }
+                MenuItem { title: "트레이에 두기"; checkable: true; checked: App.close-mode == 1; activated => { App.set-close-mode(1); } }
+                MenuItem { title: "완전 종료"; checkable: true; checked: App.close-mode == 2; activated => { App.set-close-mode(2); } }
+            }
+            MenuSeparator { }
+            MenuItem { title: "데이터·로그 폴더 열기"; activated => { App.open-data-folder(); } }
+        }
+        Button {
+            kind: quiet;
+            icon: Icons.settings;
+            hint: "설정";
+            tab-stop: App.dialog == Dialog.none;
+            clicked => { settings.show({ x: 0px, y: 32px }); }
+        }
+    }
+}
+
+// 지금 설정. 보이는 값이 곧 입력칸이라 같은 값을 두 번 보여 주지 않는다.
+component CurrentPanel inherits Panel {
+    in property <length> cell;
+    out property <length> hero: 62px;
+    private property <bool> blocked: App.dialog != Dialog.none;
+    private property <bool> editable: App.has-adapter && App.current.enabled && !App.busy;
+    private property <bool> off: App.has-adapter && !App.current.enabled;
+    callback released;
+    height: root.hero + 2 * root.cell;
+    rules: [root.hero, root.hero + root.cell];
+
+    Rectangle {
+        y: 0px;
+        height: root.hero;
+        address-area := Rectangle {
+            x: 0px;
+            width: parent.width - (root.off ? 84px : 96px) - Theme.inset - 4px;
+            address-touch := TouchArea {
+                enabled: root.editable && !root.blocked;
+                mouse-cursor: MouseCursor.text;
+                clicked => { address.focus(); }
+            }
+            CellFace {
+                hovered: address-touch.has-hover;
+                focused: address.has-focus;
+                invalid: App.bad-field == 1;
+            }
+            // 가장 긴 주소의 폭을 재서, 어떤 IP를 넣어도 글자 크기가 바뀌거나 잘리지 않게 한다.
+            longest := Label {
+                visible: false;
+                text: "200.200.200.200";
+                font-size: Theme.text-xl;
+                font-weight: 600;
+            }
+            address := ValueInput {
+                // 큰 숫자는 왼쪽 여백이 넓어 보여 2px 당겨 아래 글자와 맞춘다.
+                x: Theme.inset - (App.ip != "" ? 2px : 0px);
+                width: parent.width - Theme.inset - 4px;
+                height: 40px;
+                name: "IP 주소";
+                text <=> App.ip;
+                font-size: Theme.text-xl * min(1, (self.width - 4px) / longest.preferred-width);
+                font-weight: 600;
+                enabled: root.editable && !root.blocked;
+                placeholder: root.off ? "꺼져 있음"
+                    : App.current.state == 3 ? "IP 받는 중"
+                    : address.has-focus ? "" : "IP 없음";
+                edited(value) => { self.text = App.clean(value); App.form-edited(); }
+                left => { App.subnet-left(); }
+                accepted => { App.apply(); }
+                escaped => { App.reset-form(); root.released(); }
+            }
+        }
+        if !root.off: Segmented {
+            x: parent.width - self.width - Theme.inset;
+            first: "DHCP";
+            second: "고정";
+            second-selected: App.has-adapter && (!App.current.dhcp || App.dirty || App.fixing);
+            enabled: App.has-adapter && !App.busy;
+            tab-stop: !root.blocked;
+            picked-first => {
+                if App.current.dhcp && (App.dirty || App.fixing) { App.reset-form(); } else { App.dhcp(); }
+            }
+            picked-second => {
+                if App.current.dhcp { App.fixing = true; }
+                address.focus();
+            }
+        }
+        if root.off: Button {
+            x: parent.width - self.width - Theme.inset;
+            width: 72px;
+            text: "켜기";
+            kind: primary;
+            enabled: !App.busy;
+            tab-stop: !root.blocked;
+            clicked => { App.toggle-adapter(App.adapters[App.adapter-index].id); }
+        }
+    }
+    FieldCell {
+        x: 0px;
+        y: root.hero;
+        width: parent.width / 2;
+        height: root.cell;
+        label: "서브넷 마스크";
+        text <=> App.subnet;
+        options: App.subnets;
+        enabled: root.editable;
+        blocked: root.blocked;
+        invalid: App.bad-field == 2;
+        edited(value) => { self.text = App.clean(value); App.form-edited(); }
+        left => { App.subnet-left(); }
+        accepted => { App.apply(); }
+        escaped => { App.reset-form(); root.released(); }
+    }
+    FieldCell {
+        x: parent.width / 2;
+        y: root.hero;
+        width: parent.width / 2;
+        height: root.cell;
+        label: "게이트웨이";
+        text <=> App.gateway;
+        placeholder: root.editable ? "없음" : "";
+        enabled: root.editable;
+        blocked: root.blocked;
+        invalid: App.bad-field == 3;
+        edited(value) => { self.text = App.clean(value); App.form-edited(); }
+        accepted => { App.apply(); }
+        escaped => { App.reset-form(); root.released(); }
+    }
+    FieldCell {
+        x: 0px;
+        y: root.hero + root.cell;
+        width: parent.width / 2;
+        height: root.cell;
+        label: "기본 DNS";
+        text <=> App.dns1;
+        placeholder: root.editable ? "없음" : "";
+        enabled: root.editable;
+        blocked: root.blocked;
+        invalid: App.bad-field == 4;
+        edited(value) => { self.text = App.clean(value); App.form-edited(); }
+        accepted => { App.apply(); }
+        escaped => { App.reset-form(); root.released(); }
+    }
+    FieldCell {
+        x: parent.width / 2;
+        y: root.hero + root.cell;
+        width: parent.width / 2;
+        height: root.cell;
+        label: "보조 DNS";
+        text <=> App.dns2;
+        placeholder: root.editable ? "없음" : "";
+        enabled: root.editable;
+        blocked: root.blocked;
+        invalid: App.bad-field == 5;
+        edited(value) => { self.text = App.clean(value); App.form-edited(); }
+        accepted => { App.apply(); }
+        escaped => { App.reset-form(); root.released(); }
+    }
+}
+
+// 두 판 사이의 한 줄. 평소에는 프리셋 제목이고, 값을 고치면 적용 막대로 바뀐다. 높이가 같아 화면이 밀리지 않는다.
+component ActionRow inherits Rectangle {
+    callback released;
+    private property <bool> editing: App.dirty || App.fixing || App.form-message != "";
+    private property <bool> free: App.dialog == Dialog.none;
+    HorizontalLayout {
+        padding-left: Theme.inset;
+        spacing: 6px;
+        Label {
+            text: App.form-message != "" ? App.form-message
+                : !root.editing ? "프리셋"
+                : App.current.ip != "" ? "현재 " + App.current.ip : "아직 적용하지 않음";
+            color: App.form-message != "" ? Theme.fail : root.editing ? Theme.ink-soft : Theme.ink;
+            font-size: root.editing ? Theme.text-s : Theme.text-m;
+            font-weight: root.editing ? 400 : 600;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            preferred-width: 0px;
+            wrap: word-wrap;
+            overflow: elide;
+        }
+        if root.editing: VerticalLayout {
+            alignment: center;
+            Button {
+                text: "취소";
+                kind: quiet;
+                enabled: !App.busy;
+                tab-stop: root.free;
+                clicked => { App.reset-form(); root.released(); }
+            }
+        }
+        if root.editing: VerticalLayout {
+            alignment: center;
+            Button {
+                text: "적용";
+                kind: primary;
+                enabled: App.has-adapter && !App.busy;
+                tab-stop: root.free;
+                clicked => { App.apply(); }
+            }
+        }
+        if !root.editing && App.undo-hint != "": VerticalLayout {
+            alignment: center;
+            // 버튼 안쪽 여백과 더해 글자 끝이 위아래 칸의 오른쪽 선에 맞는다.
+            padding-right: 4px;
+            Button {
+                kind: quiet;
+                icon: Icons.undo;
+                text: App.undo-hint;
+                enabled: App.has-adapter && !App.busy;
+                tab-stop: root.free;
+                clicked => { App.undo(); }
+            }
+        }
+    }
+}
+
+component PresetCell inherits Rectangle {
+    in property <PresetItem> item;
+    in property <int> slot;
+    private property <bool> ready: !App.busy;
+    private property <bool> pending: App.busy && App.pending-slot == root.slot;
+    private property <bool> hovered: touch.has-hover || pencil.has-hover;
+    opacity: root.ready || root.pending ? 1 : 0.5;
+    animate opacity { duration: Theme.quick; }
+    accessible-role: button;
+    accessible-label: root.item.name + ", " + (root.item.filled ? root.item.ip : "비어 있음") + (root.item.active ? ", 사용 중" : "");
+    accessible-enabled: root.ready;
+    accessible-action-default => { root.activate(); }
+
+    function activate() {
+        if root.item.filled { App.apply-preset(root.slot); } else { App.edit-preset(root.slot); }
+    }
+
+    CellFace {
+        active: root.item.active && !App.busy;
+        hovered: root.hovered && root.ready;
+        pressed: touch.pressed;
+        focused: scope.has-focus;
+    }
+    ContextMenuArea {
+        Menu {
+            MenuItem { title: "편집"; activated => { App.edit-preset(root.slot); } }
+            MenuItem {
+                title: "현재 IP로 채우기";
+                enabled: App.current.ip != "";
+                activated => { App.fill-preset(root.slot); }
+            }
+            MenuItem {
+                title: "비우기";
+                enabled: root.item.filled;
+                activated => { App.clear-preset(root.slot); }
+            }
+        }
+        scope := FocusScope {
+            focus-on-click: false;
+            focus-on-tab-navigation: App.dialog == Dialog.none;
+            key-pressed(event) => {
+                if !root.ready { return reject; }
+                if event.text == " " || event.text == "\n" { root.activate(); return accept; }
+                if event.text == Key.F2 { App.edit-preset(root.slot); return accept; }
+                reject
+            }
+        }
+        touch := TouchArea {
+            enabled: root.ready;
+            mouse-cursor: pointer;
+            clicked => { root.activate(); }
+
+            HorizontalLayout {
+                padding-left: Theme.inset;
+                padding-right: 36px;
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 1px;
+                    horizontal-stretch: 1;
+                    Label {
+                        text: root.item.name;
+                        font-weight: root.item.active ? 600 : 400;
+                        color: root.item.filled ? Theme.ink : Theme.ink-faint;
+                        overflow: elide;
+                    }
+                    if root.item.filled: Label {
+                        text: root.item.ip;
+                        font-size: Theme.text-s;
+                        color: root.item.active && !App.busy ? Theme.link-ink : Theme.ink-soft;
+                        overflow: elide;
+                    }
+                }
+            }
+            if root.pending || (root.item.active && !App.busy && !root.hovered): Led {
+                x: parent.width - Theme.inset - self.width - 3px;
+                state: root.pending ? 3 : 0;
+            }
+            pencil := TouchArea {
+                x: parent.width - 38px;
+                width: 32px;
+                height: 32px;
+                enabled: root.ready;
+                mouse-cursor: pointer;
+                clicked => { App.edit-preset(root.slot); }
+                Tooltip { text: @markdown("편집 (F2)"); }
+                if root.hovered && root.ready: Icon {
+                    width: 14px;
+                    height: 14px;
+                    commands: root.item.filled ? Icons.edit : Icons.plus;
+                    tint: pencil.has-hover ? Theme.ink : Theme.ink-soft;
+                }
+            }
+        }
+    }
+}
+
+component StatusBar inherits Rectangle {
+    height: 30px;
+    accessible-role: text;
+    accessible-label: App.status;
+
+    // 작업 중에만 움직인다. 끝나면 사라져 다시 그릴 일이 없다.
+    if App.busy: Rectangle {
+        y: parent.height - 2px;
+        height: 2px;
+        clip: true;
+        Rectangle {
+            width: 28%;
+            background: Theme.wait;
+            x: (parent.width + self.width) * mod(animation-tick() / 1ms, 1100) / 1100 - self.width;
+        }
+    }
+    HorizontalLayout {
+        padding-left: 12px + Theme.inset;
+        padding-right: 12px + Theme.inset;
+        spacing: 8px;
+        Label {
+            text: App.status;
+            font-size: Theme.text-s;
+            horizontal-stretch: 1;
+            overflow: elide;
+            color: App.tone == Tone.bad ? Theme.fail : App.tone == Tone.warn ? Theme.wait-ink : Theme.ink-soft;
+        }
+        Label { text: App.status-time; font-size: Theme.text-s; color: Theme.ink-soft; }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "IP Changer";
+    icon: @image-url("../assets/icon.png");
+    background: Theme.rail;
+    default-font-family: Theme.font;
+    default-font-size: Theme.text-m;
+    // 기본 크기는 v2 창에 맞췄다. app.rs의 DEFAULT_SIZE와 같아야 한다.
+    preferred-width: 400px;
+    preferred-height: 558px;
+    min-width: 380px;
+    min-height: 530px;
+
+    private property <bool> dark: Theme.dark;
+    changed dark => { App.dark-changed(self.dark); }
+    private property <bool> dialog-open: App.dialog != Dialog.none;
+    changed dialog-open => { if !self.dialog-open { keys.focus(); } }
+    private property <bool> busy: App.busy;
+    changed busy => { if self.busy && App.dialog == Dialog.none { keys.focus(); } }
+
+    forward-focus: keys;
+    public function apply-theme(mode: int) { Theme.apply(mode); }
+
+    // 설정값 두 줄과 프리셋 여섯 줄은 창 크기가 달라져도 늘 같은 높이다.
+    private property <length> margin: 12px;
+    private property <length> bar: 56px;
+    private property <length> action: 44px;
+    private property <length> cell: clamp((root.height - root.bar - now.hero - root.action - status.height) / 8, 42px, 64px);
+
+    keys := FocusScope {
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if App.dialog != Dialog.none { return reject; }
+            if event.text == Key.F5 { App.refresh(); return accept; }
+            reject
+        }
+
+        AdapterPicker {
+            x: root.margin;
+            y: 4px;
+            width: parent.width - 2 * root.margin - 40px;
+            height: root.bar - 10px;
+        }
+        SettingsButton {
+            x: parent.width - root.margin - self.width;
+            y: 4px + (root.bar - 10px - self.height) / 2;
+            width: 32px;
+            height: 32px;
+        }
+        now := CurrentPanel {
+            x: root.margin;
+            y: root.bar;
+            width: parent.width - 2 * root.margin;
+            cell: root.cell;
+            released => { keys.focus(); }
+        }
+        ActionRow {
+            x: root.margin;
+            y: root.bar + now.height;
+            width: parent.width - 2 * root.margin;
+            height: root.action;
+            released => { keys.focus(); }
+        }
+        presets := Panel {
+            x: root.margin;
+            y: root.bar + now.height + root.action;
+            width: parent.width - 2 * root.margin;
+            height: 6 * root.cell;
+            rules: [root.cell, 2 * root.cell, 3 * root.cell, 4 * root.cell, 5 * root.cell];
+            for item[i] in App.presets: PresetCell {
+                x: mod(i, 2) * self.width;
+                y: floor(i / 2) * self.height;
+                width: presets.width / 2;
+                height: root.cell;
+                item: item;
+                slot: i;
+            }
+        }
+        status := StatusBar {
+            y: parent.height - self.height;
+            width: 100%;
+        }
+    }
+
+    Dialogs { width: 100%; height: 100%; }
+}

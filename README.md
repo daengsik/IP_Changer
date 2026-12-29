@@ -1,130 +1,50 @@
-# IP Changer v2.3
+# IP Changer
 
-Windows 11 이더넷 어댑터 IP 변경 GUI. ttkbootstrap 기반 단일 윈도우 + 12 슬롯 프리셋 + **트레이 상주(위젯) 모드**.
+Windows에서 이더넷 어댑터의 IP를 프리셋 12개로 바꾸는 프로그램입니다. 이 저장소에는 두 버전이 있습니다.
 
-<img width="382" height="589" alt="Image" src="https://github.com/user-attachments/assets/b4fa5f11-1c7e-4699-85e9-c4f1dcda3f7f" />
-<img width="394" height="589" alt="Image" src="https://github.com/user-attachments/assets/6c754dc5-6f31-4f78-b1fa-439b6dffe043" />
-
-
-
-## 다운로드
-[최신 버전 다운로드](https://github.com/daengsik/IP_Changer/releases/latest)
-
-
-
-## 직접 빌드
-
-```powershell
-./build.bat
-```
-산출물: **`dist\IPChanger.exe`**
-UAC 권한이 자동으로 요청됩니다.(`Set-NetIPAddress` 가 관리자 권한을 필요로 함)
-
-
-
-## 데이터 경로
-
-| 파일 | 용도 |
-|---|---|
-| `%APPDATA%\IPChanger\preset.json` | 12 개 프리셋 |
-| `%APPDATA%\IPChanger\preset.json.bak` | 마지막 정상 저장본 (자동 백업) |
-| `%APPDATA%\IPChanger\config.json` | 테마 등 앱 설정 |
-| `%APPDATA%\IPChanger\history.json` | 변경 이력 (최근 50건, 되돌리기용) |
-
-> **첫 실행 시 자동 생성됩니다.** `%APPDATA%\IPChanger\` 폴더와 그 안의 파일들은
-> `preset.init_presets()` 가 앱 시작 즉시 자동으로 생성합니다. EXE 옆에 어떤 데이터
-> 파일도 두지 않으며, 별도 설치 절차나 디렉터리 권한 설정도 필요하지 않습니다.
-
-
-
-## 사용법
-1. 네트워크 어댑터 선택(어댑터 변경사항 발생시 새로고침 필요)
-2. IP 주소 및 DNS 수동 설정 또는 DHCP 설정
-3. 프리셋에서 현재값 혹은 수동으로 설정값 지정 가능
-4. 지정된 어댑터 프리셋 버튼으로 간단한 IP 변경
-
-
-
-## UPDATE-v2.2 주요 변경점
-
-### 위젯(트레이) 모드 — 신규
-- **X 버튼 → "트레이 / 완전 종료" 선택 다이얼로그**
-- 트레이로 내려도 **프로세스가 계속 살아 있음**:
-  - 다시 띄울 때 **UAC 권한 재요청 없음**
-  - PowerShell 세션 콜드 스타트 없음 (조회/적용이 항상 ~0.1s)
-- **트레이 아이콘 우클릭 메뉴**:
-  - **열기** (좌클릭 더블 = 동일)
-  - **프리셋 1~12 즉시 적용** (창을 열지 않고 IP 변경)
-  - **X 버튼 동작** ─ 라디오 (매번 묻기 / 트레이로 내리기 / 완전 종료)
-  - **종료**
-- 두 번째 인스턴스 실행 시도는 자동 차단 + 안내 메시지
-
-
-### "다시 묻지 않기" 를 되돌리는 방법
-체크해서 갇히더라도 두 곳에서 언제든 되돌릴 수 있습니다.
-1. **메인 창 헤더의 ⚙ 메뉴 → X 버튼 동작 → "매번 묻기"** 선택
-2. **트레이 아이콘 우클릭 → X 버튼 동작 → "매번 묻기"** 선택
-
-최후 수단으로 `%APPDATA%\IPChanger\config.json` 의 `close_action` 키를 지워도 됩니다.
-
-
-### UI 단순화
-- 어댑터 카드(설명/MAC/링크속도/상태 뱃지/모드 뱃지) 제거 — IP 정보는 입력 필드가 단일 표출 지점
-- 토글은 어댑터 콤보 바로 아래 한 줄로 이동
-- 프리셋 탭 상단: **"적용 대상: 이더넷 3"** 한 줄만 표기
-- 프리셋 버튼: 이름 / IP 두 줄만
-- 프리셋 편집창에서 가져오기/내보내기 버튼 제거
-- **하단 상태 메시지 줄 제거** — 작업 진행은 입력 필드 자동 갱신으로, 에러는 다이얼로그로 대체
-
-
-### 윈도우 크기/위치
-- **자유롭게 가로/세로 리사이즈 가능** (`resizable=(True, True)`)
-- 종료/트레이로 내리는 직전 현재 크기·위치를 `config.json` 에 저장 → 다음 실행 시 복원
-- 화면이 줄거나 모니터가 분리된 경우엔 자연 크기 + 중앙 폴백
-
-
-### 버그 픽스 / 사용성
-- **다이얼로그가 빈 채로 열리던 문제 수정** — `validatecommand` 의 한 글자 단위
-  필터가 `entry.insert(0, "192.168.1.100")` 같은 multi-char 삽입을 거부하던 버그.
-  `%P` (변경 후 전체값) 기반 검증으로 전환.
-- **빈 프리셋 저장 허용** — 미등록 슬롯을 강제로 채울 필요 없음. 채워진 값만 형식 검증.
-- 빈 프리셋 클릭 시 안내 메시지 + 강조 오작동 차단
-
-
-### 성능 (v2.1 부터 유지)
-- 변경 작업이 **netsh 다중 호출 → PowerShell 단일 호출** 통합 (~0.6 s → ~0.15 s)
-- PowerShell 세션 워밍업 — 앱 시작과 동시에 백그라운드로 가동
-- 트레이 모드에서 세션이 살아 있으므로 콜드 스타트가 영구적으로 사라짐
-
-
-
-## 구조
-
-```
-IP_Changer_v2/
-├── __main__.py        # 진입점: UAC, DPI, 단일 인스턴스
-├── app.py             # 메인 윈도우 + 트레이 통합 + 종료 동작 분기
-├── tray.py            # 트레이 아이콘/메뉴 컨트롤러 (위젯 모드)
-├── network.py         # PowerShell 세션 + 정적/DHCP/ping/검증
-├── preset.py          # 프리셋/설정/히스토리 영속화 (%APPDATA%)
-├── requirements.txt
-├── IPChanger.spec     # PyInstaller 빌드 설정 (onefile + windowed + uac)
-├── build.bat          # 더블클릭 빌드 스크립트
-└── ui/
-    ├── __init__.py
-    ├── styles.py       # 폰트·뱃지·버튼 스타일 토큰
-    ├── tab_manual.py   # 수동 설정 탭 (어댑터 콤보 + IP 입력 + 되돌리기)
-    ├── tab_preset.py   # 프리셋 탭 (12 버튼 그리드)
-    ├── dialog_edit.py  # 프리셋 편집 다이얼로그
-    └── dialog_close.py # 종료 확인 다이얼로그 (위젯창/완전 종료)
-```
-
-
-
-## 설정 키 (`%APPDATA%\IPChanger\config.json`)
-
-| 키 | 값 | 의미 |
+| | v2 (Python) | v3 (Rust) |
 |---|---|---|
-| `theme` | ttkbootstrap 테마명 (예: `litera`, `darkly`) | UI 테마 |
-| `close_action` | `"minimize"` \| `"exit"` \| 키 없음 | X 버튼 동작. 키가 없으면 매번 확인 다이얼로그 |
-| `window_geometry` | `"480x600+100+50"` 형식 | 마지막 창 크기/위치. 다음 실행 시 복원 |
+| 폴더 | [`v2-python/`](v2-python/) | [`v3-rust/`](v3-rust/) |
+| 상태 | 릴리스된 버전 | 새로 만든 버전. **실제 PC에서 확인 중** |
+| 언어, 화면 | Python, ttkbootstrap | Rust, Slint |
+| 어댑터 조회 | PowerShell | Windows API와 레지스트리 |
+| IP 변경 | PowerShell | `netsh` 한 번. 결과가 다르면 PowerShell로 다시 시도 |
+| 상주 프로세스 | 앱과 PowerShell | 앱 하나 |
+| 화면 구성 | 수동 설정 탭, 프리셋 탭 | 한 화면. 표시된 값을 눌러 바로 고침 |
+| 실행 파일 | `v2-python/dist/IPChanger.exe` | `v3-rust/dist/IPChanger.exe` |
+| 파일 크기 | 14.6MB | 7.9MB |
+| 창 크기 | 398×596 | 416×597 |
+| 실행 후 창이 뜰 때까지 | 1.8초 | 0.05초 |
+| 고정 IP 적용 | 0.62초 | 0.15초 |
+| DHCP로 설정 변경 | 1.3초 | 0.1초 |
+| 메모리 | 241MB | 6MB |
+
+속도와 메모리는 GitHub의 Windows Server 2025에서 가상 어댑터로 잰 중앙값입니다. 고정 IP 적용은 두 번 쟀고, v2가 3.3초까지 느려진 두 번째 결과는 뺐습니다. 실제 PC에서는 다를 수 있습니다. v3는 새 IP가 현재 대역과 같으면 중복 확인에 최대 0.25초를 더 씁니다. DHCP 시간에는 공유기에서 주소를 받는 시간이 들어 있지 않습니다.
+
+v3는 GitHub의 Windows 서버에서 실행과 IP 변경을 시험했습니다. 실제 랜 카드에서는 아직 확인하지 않았으니 [확인할 항목](v3-rust/README.md#windows에서-확인할-항목)을 통과할 때까지는 v2를 함께 두세요.
+
+## 두 버전을 함께 둘 때
+
+- 프리셋, 설정, 변경 이력을 `%APPDATA%\IPChanger`에서 함께 씁니다. v2에서 만든 프리셋이 v3에 그대로 나오고, 반대도 같습니다.
+- 동시에 실행할 수는 없습니다. 트레이에 남아 있는 버전을 먼저 종료하세요.
+- 두 버전 모두 설치가 필요 없고, 실행할 때 관리자 권한을 요청합니다.
+
+## v2 (Python)
+
+PowerShell 세션을 켜 둔 채 명령을 보내는 방식입니다.
+
+- 다운로드: [최신 릴리스](https://github.com/daengsik/IP_Changer/releases/latest)
+- 빌드: Python 3.10 이상을 설치하고 `v2-python\build.bat`을 실행합니다.
+- 사용법, 설정 키, 변경 이력: [v2-python/README.md](v2-python/README.md)
+
+## v3 (Rust)
+
+PowerShell을 기다리는 시간을 없애려고 처음부터 다시 만들었습니다. 기능 범위는 v2와 같습니다.
+
+![v3 밝은 테마](v3-rust/docs/light.png)
+
+- 실행 파일: [`v3-rust/dist/IPChanger.exe`](v3-rust/dist/IPChanger.exe) (64비트 Windows 10 이상)
+- 빌드: Rust를 설치하고 `v3-rust\build.bat`을 실행합니다.
+- 동작 방식, 구조, 라이선스: [v3-rust/README.md](v3-rust/README.md)
+
+[![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev)

@@ -1,0 +1,266 @@
+import { Theme } from "theme.slint";
+import { Button, ButtonKind, FieldCell, Label, Panel, Toggle } from "controls.slint";
+import { App, Dialog } from "app.slint";
+
+component Sheet inherits Rectangle {
+    in property <string> title;
+    in property <length> sheet-width: 420px;
+    callback dismissed;
+
+    background: Theme.scrim;
+    // 뒤쪽 화면이 눌리지 않게 막는다.
+    TouchArea { }
+
+    scope := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.dismissed();
+                return accept;
+            }
+            reject
+        }
+
+        Rectangle {
+            width: min(root.sheet-width, parent.width - 24px);
+            height: layout.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: max(16px, (parent.height - self.height) * 0.42);
+            border-radius: 12px;
+            background: Theme.raised;
+            drop-shadow-blur: 28px;
+            drop-shadow-offset-y: 10px;
+            drop-shadow-color: Theme.shadow;
+            accessible-role: groupbox;
+            accessible-label: root.title;
+
+            layout := VerticalLayout {
+                padding: 18px;
+                spacing: 14px;
+                Label { text: root.title; font-size: 17px; font-weight: 600; wrap: word-wrap; }
+                @children
+            }
+        }
+    }
+}
+
+component PresetSheet inherits Sheet {
+    title: "프리셋 " + (App.edit-slot + 1) + " 편집";
+    dismissed => { App.dialog = Dialog.none; }
+    init => { name.focus(); }
+
+    Panel {
+        private property <length> cell: 50px;
+        height: 3 * self.cell;
+        background: transparent;
+        rules: [self.cell, 2 * self.cell];
+        name := FieldCell {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.cell;
+            label: "이름";
+            placeholder: "프리셋 " + (App.edit-slot + 1);
+            text <=> App.edit-name;
+            accepted => { App.save-edit(); }
+            escaped => { root.dismissed(); }
+        }
+        FieldCell {
+            x: 0px;
+            y: parent.cell;
+            width: parent.width / 2;
+            height: parent.cell;
+            label: "IP 주소";
+            text <=> App.edit-ip;
+            invalid: App.edit-bad-field == 1;
+            edited(value) => { self.text = App.clean(value); App.edit-bad-field = 0; App.edit-message = ""; }
+            accepted => { App.save-edit(); }
+            escaped => { root.dismissed(); }
+        }
+        FieldCell {
+            x: parent.width / 2;
+            y: parent.cell;
+            width: parent.width / 2;
+            height: parent.cell;
+            label: "서브넷 마스크";
+            text <=> App.edit-subnet;
+            options: App.subnets;
+            invalid: App.edit-bad-field == 2;
+            edited(value) => { self.text = App.clean(value); App.edit-bad-field = 0; App.edit-message = ""; }
+            accepted => { App.save-edit(); }
+            escaped => { root.dismissed(); }
+        }
+        FieldCell {
+            x: 0px;
+            y: 2 * parent.cell;
+            width: parent.width / 2;
+            height: parent.cell;
+            label: "게이트웨이";
+            placeholder: "없음";
+            text <=> App.edit-gateway;
+            invalid: App.edit-bad-field == 3;
+            edited(value) => { self.text = App.clean(value); App.edit-bad-field = 0; App.edit-message = ""; }
+            accepted => { App.save-edit(); }
+            escaped => { root.dismissed(); }
+        }
+        FieldCell {
+            x: parent.width / 2;
+            y: 2 * parent.cell;
+            width: parent.width / 2;
+            height: parent.cell;
+            label: "DNS";
+            placeholder: "기존 DNS 유지";
+            text <=> App.edit-dns;
+            invalid: App.edit-bad-field == 4;
+            edited(value) => { self.text = App.clean(value); App.edit-bad-field = 0; App.edit-message = ""; }
+            accepted => { App.save-edit(); }
+            escaped => { root.dismissed(); }
+        }
+    }
+    if App.edit-message != "": Label {
+        text: App.edit-message;
+        color: Theme.fail;
+        wrap: word-wrap;
+        accessible-role: text;
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Button {
+            text: "현재 설정 가져오기";
+            kind: quiet;
+            enabled: App.current.ip != "";
+            clicked => { App.edit-from-current(); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        Button { text: "취소"; clicked => { root.dismissed(); } }
+        Button { text: "저장"; kind: primary; clicked => { App.save-edit(); } }
+    }
+}
+
+component ConfirmSheet inherits Sheet {
+    title: App.dialog-title;
+    dismissed => { App.dialog = Dialog.none; }
+    init => { cancel.focus(); }
+    Label { text: App.dialog-body; color: Theme.ink-soft; wrap: word-wrap; }
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: end;
+        cancel := Button { text: "취소"; clicked => { root.dismissed(); } }
+        Button {
+            text: App.dialog-accept;
+            kind: primary;
+            clicked => {
+                App.dialog = Dialog.none;
+                App.confirm-accepted();
+            }
+        }
+    }
+}
+
+component ErrorSheet inherits Sheet {
+    private property <bool> open;
+    private property <bool> copied;
+    title: App.dialog-title;
+    sheet-width: 460px;
+    dismissed => { App.dialog = Dialog.none; }
+    init => { ok.focus(); }
+
+    VerticalLayout {
+        spacing: 6px;
+        Label { text: App.dialog-body; wrap: word-wrap; }
+        Label { text: App.dialog-hint; color: Theme.ink-soft; wrap: word-wrap; }
+    }
+    if root.open: Rectangle {
+        height: 130px;
+        border-radius: Theme.radius;
+        background: Theme.rail;
+        clip: true;
+        Flickable {
+            x: 12px;
+            y: 10px;
+            width: parent.width - 24px;
+            height: parent.height - 20px;
+            content-height: text.preferred-height;
+            text := TextInput {
+                width: parent.width;
+                text: App.dialog-detail;
+                read-only: true;
+                single-line: false;
+                wrap: word-wrap;
+                font-family: Theme.font;
+                font-size: Theme.text-s;
+                color: Theme.ink-soft;
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Button {
+            text: root.open ? "상세 닫기" : "상세 보기";
+            kind: quiet;
+            clicked => { root.open = !root.open; }
+        }
+        Button {
+            text: root.copied ? "복사됨" : "상세 복사";
+            kind: quiet;
+            clicked => {
+                clipboard.select-all();
+                clipboard.copy();
+                root.copied = true;
+            }
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+            // 상세 내용을 펼치지 않아도 복사할 수 있도록 보이지 않는 입력칸을 하나 둔다.
+            clipboard := TextInput {
+                visible: false;
+                single-line: false;
+                read-only: true;
+                text: App.dialog-detail;
+            }
+        }
+        ok := Button { text: "확인"; kind: primary; clicked => { root.dismissed(); } }
+    }
+}
+
+component CloseSheet inherits Sheet {
+    private property <bool> remember;
+    title: "창을 닫으면 어떻게 할까요?";
+    dismissed => { App.dialog = Dialog.none; }
+    init => { tray.focus(); }
+    Label {
+        text: "트레이에 두면 관리자 권한을 다시 묻지 않고, 아이콘 메뉴에서 바로 프리셋을 적용할 수 있습니다.";
+        color: Theme.ink-soft;
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        alignment: start;
+        Toggle {
+            text: "다음부터 묻지 않기";
+            checked: root.remember;
+            toggled => { root.remember = !root.remember; }
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: end;
+        Button { text: "취소"; kind: quiet; clicked => { root.dismissed(); } }
+        Button {
+            text: "완전 종료";
+            clicked => { App.dialog = Dialog.none; App.close-chosen(2, root.remember); }
+        }
+        tray := Button {
+            text: "트레이에 두기";
+            kind: primary;
+            clicked => { App.dialog = Dialog.none; App.close-chosen(1, root.remember); }
+        }
+    }
+}
+
+export component Dialogs {
+    if App.dialog == Dialog.preset: PresetSheet { width: 100%; height: 100%; }
+    if App.dialog == Dialog.confirm: ConfirmSheet { width: 100%; height: 100%; }
+    if App.dialog == Dialog.error: ErrorSheet { width: 100%; height: 100%; }
+    if App.dialog == Dialog.close: CloseSheet { width: 100%; height: 100%; }
+}

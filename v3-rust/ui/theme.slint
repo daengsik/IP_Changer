@@ -1,0 +1,50 @@
+import { Palette } from "std-widgets.slint";
+import "../assets/fonts/IPChangerSans-Regular.ttf";
+import "../assets/fonts/IPChangerSans-SemiBold.ttf";
+
+// 색은 링크 LED의 의미로만 쓴다. 초록은 연결, 주황은 대기, 빨강은 실패다.
+// 나머지는 전부 무채색이라 상태가 바뀐 곳이 바로 눈에 띈다.
+export global Theme {
+    // Palette.color-scheme은 '시스템 따름'일 때 unknown이 되므로 실제로 적용된 배경색으로 판별한다.
+    property <brush> dark-marker: #1C1C1C;
+    out property <bool> dark: Palette.background == root.dark-marker;
+
+    out property <color> surface: dark ? #16191B : #FFFFFF;
+    out property <color> rail: dark ? #101214 : #F1F3F3;
+    out property <color> raised: dark ? #1F2427 : #FFFFFF;
+    out property <color> hover: dark ? #22282B : #E9EDED;
+    out property <color> selected: dark ? #2A3135 : #DCE2E2;
+    out property <color> thumb: dark ? #4A545A : #FFFFFF;
+    out property <color> ink: dark ? #ECEFF0 : #16191B;
+    out property <color> ink-soft: dark ? #A3ADB2 : #566166;
+    out property <color> ink-faint: dark ? #7F8A90 : #6B767B;
+    out property <color> line: dark ? #2B3135 : #DDE2E3;
+    out property <color> field: dark ? #101214 : #FFFFFF;
+    out property <color> field-line: dark ? #465056 : #AEB8BC;
+    out property <color> primary: dark ? #ECEFF0 : #16191B;
+    out property <color> primary-hover: dark ? #FFFFFF : #2E3539;
+    out property <color> on-primary: dark ? #16191B : #FFFFFF;
+    out property <color> focus: dark ? #7FB0FF : #1F6FEB;
+    out property <color> link: dark ? #35D07F : #12A150;
+    out property <color> link-ink: dark ? #4BD98F : #0B7A3B;
+    out property <color> link-tint: dark ? #16291F : #EDF8F1;
+    out property <color> wait: dark ? #F0A73A : #C77700;
+    out property <color> wait-ink: dark ? #F3B65A : #8A5200;
+    out property <color> fail: dark ? #FF7A66 : #C8321F;
+    out property <color> scrim: dark ? #000000A0 : #16191B66;
+    out property <color> shadow: dark ? #00000099 : #16191B33;
+
+    out property <string> font: "IPChanger Sans";
+    out property <length> text-s: 12px;
+    out property <length> text-m: 13px;
+    out property <length> text-l: 15px;
+    out property <length> text-xl: 27px;
+    out property <length> radius: 7px;
+    // 패널 안쪽 글자가 시작하는 위치. 패널 밖의 글자도 여기에 맞춘다.
+    out property <length> inset: 14px;
+    out property <duration> quick: 120ms;
+
+    public function apply(mode: int) {
+        Palette.color-scheme = mode == 1 ? ColorScheme.light : mode == 2 ? ColorScheme.dark : ColorScheme.unknown;
+    }
+}
