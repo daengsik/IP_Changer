@@ -3,6 +3,7 @@ export struct AdapterItem {
     name: string,
     caption: string,
     state: int,
+    enabled: bool,
 }
 
 export struct PresetItem {
@@ -18,7 +19,7 @@ export struct Current {
     state: int,
     enabled: bool,
     ip: string,
-    prefix: string,
+    dhcp: bool,
     caption: string,
 }
 
@@ -36,6 +37,8 @@ export global App {
     in property <bool> loaded;
     in property <bool> busy;
     in property <string> undo-hint;
+    // 적용하는 중인 프리셋. 없으면 -1.
+    in property <int> pending-slot: -1;
 
     in-out property <string> ip;
     in-out property <string> subnet;
@@ -45,6 +48,10 @@ export global App {
     // 0 없음, 1 IP, 2 서브넷, 3 게이트웨이, 4 기본 DNS, 5 보조 DNS
     in-out property <int> bad-field;
     in-out property <string> form-message;
+    // 입력한 값이 어댑터의 실제 값과 다르다.
+    in property <bool> dirty;
+    // DHCP로 받은 값을 고정 IP로 굳히려고 한다. 값이 같아도 적용할 수 있어야 한다.
+    in-out property <bool> fixing;
 
     in property <string> status;
     in property <string> status-time;
@@ -70,12 +77,13 @@ export global App {
     in-out property <int> close-mode;
 
     callback select-adapter(string);
-    callback toggle-adapter;
+    callback toggle-adapter(string);
     callback refresh;
     callback apply;
     callback dhcp;
     callback undo;
     callback form-edited;
+    callback reset-form;
     callback subnet-left;
     pure callback clean(string) -> string;
 

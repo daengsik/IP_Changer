@@ -159,13 +159,14 @@ impl Controller {
         }
         let app = self.app();
         wire!(app, on_select_adapter, |c, guid| c.select(&guid));
-        wire!(app, on_toggle_adapter, |c| c.toggle_adapter());
+        wire!(app, on_toggle_adapter, |c, guid| c.toggle_adapter(&guid));
         wire!(app, on_refresh, |c| c.refresh());
         wire!(app, on_apply, |c| c.apply_form());
         wire!(app, on_dhcp, |c| c.start(|guid| Command::Dhcp { guid }, "DHCP로 전환하는 중"));
         wire!(app, on_undo, |c| c
             .start(|guid| Command::Undo { guid }, "이전 설정으로 되돌리는 중"));
-        wire!(app, on_form_edited, |c| c.clear_form_error());
+        wire!(app, on_form_edited, |c| c.form_edited());
+        wire!(app, on_reset_form, |c| c.sync_form(true));
         wire!(app, on_subnet_left, |c| c.complete_subnet());
         app.on_clean(|text| clean_address_input(&text).into());
         wire!(app, on_apply_preset, |c, slot| c.apply_preset(slot as usize));
@@ -228,8 +229,9 @@ impl Controller {
         let rows = state.adapters.iter().map(|a| AdapterItem {
             id: a.guid.as_str().into(),
             name: a.name.as_str().into(),
-            caption: row_caption(a).into(),
+            caption: format!("{}  ·  {}", row_caption(a), a.description).into(),
             state: led(a, waiting(a)),
+            enabled: a.link != LinkState::Disabled,
         });
         app.set_adapters(ModelRc::new(VecModel::from_iter(rows)));
         let index = state.adapters.iter().position(|a| Some(&a.guid) == state.selected.as_ref());
@@ -245,7 +247,7 @@ impl Controller {
                 state: led(a, waiting(a)),
                 enabled: a.link != LinkState::Disabled,
                 ip: ip.map(|v| v.to_string()).unwrap_or_default().into(),
-                prefix: ip.and(config).map(|c| format!("/{}", c.prefix)).unwrap_or_default().into(),
+                dhcp: config.is_some_and(|c| c.dhcp),
                 caption: current_caption(a, waiting(a)).into(),
             }
         }));
@@ -292,6 +294,13 @@ impl Controller {
         app.set_gateway(form.gateway.as_str().into());
         app.set_dns1(form.dns1.as_str().into());
         app.set_dns2(form.dns2.as_str().into());
+        self.app().set_dirty(false);
+        self.app().set_fixing(false);
+        self.clear_form_error();
+    }
+
+    fn form_edited(&self) {
+        self.app().set_dirty(self.read_form() != self.state.borrow().filled);
         self.clear_form_error();
     }
 
@@ -331,6 +340,9 @@ impl Controller {
 
     fn set_busy(&self, busy: bool) {
         self.app().set_busy(busy);
+        if !busy {
+            self.app().set_pending_slot(-1);
+        }
         if let Some(tray) = &self.tray {
             tray.set_busy(busy);
         }
@@ -424,7 +436,7 @@ impl Controller {
         self.render();
         self.sync_form(first || was_present != is_present);
         if first {
-            self.status(Tone::Info, "준비됨", None);
+            self.status(Tone::Info, "", None);
             let millis = self.started.elapsed().as_millis();
             self.store.log_timing("시작", "-", millis, "실행부터 어댑터 조회까지");
         } else if was_present && !is_present {
@@ -496,10 +508,16 @@ impl Controller {
         let _ = self.commands.send(Command::Refresh);
     }
 
-    fn toggle_adapter(&self) {
-        let enabled = !self.app().get_current().enabled;
+    fn toggle_adapter(&self, guid: &str) {
+        let guid = guid.to_owned();
+        let enabled = self
+            .state
+            .borrow()
+            .adapters
+            .iter()
+            .any(|a| a.guid == guid && a.link == LinkState::Disabled);
         let label = if enabled { "어댑터를 켜는 중" } else { "어댑터를 끄는 중" };
-        self.start(move |guid| Command::SetEnabled { guid, enabled }, label);
+        self.start(move |_| Command::SetEnabled { guid, enabled }, label);
     }
 
     fn start(&self, command: impl FnOnce(String) -> Command, label: &str) {
@@ -510,6 +528,7 @@ impl Controller {
             return self.status(Tone::Warn, "먼저 어댑터를 선택하세요", None);
         };
         self.state.borrow_mut().waiting_lease = false;
+        self.app().set_pending_slot(-1);
         self.set_busy(true);
         self.status(Tone::Busy, label, None);
         let _ = self.commands.send(command(guid));
@@ -538,6 +557,7 @@ impl Controller {
             Ok(parsed) => {
                 self.clear_form_error();
                 let dns = DnsPlan::Replace(parsed.dns.clone());
+                self.app().set_pending_slot(-1);
                 self.submit(parsed, dns, None);
             }
             Err(error) => {
@@ -558,6 +578,7 @@ impl Controller {
                     true => DnsPlan::Keep,
                     false => DnsPlan::Replace(parsed.dns.clone()),
                 };
+                self.app().set_pending_slot(slot as i32);
                 self.submit(parsed, dns, Some(preset_name(&preset, slot)));
             }
             Err(error) => {
@@ -588,7 +609,9 @@ impl Controller {
 
     fn send_request(&self, request: ApplyRequest) {
         let label = format!("{} 적용하는 중", request.plan.ip);
+        let slot = self.app().get_pending_slot();
         self.start(move |_| Command::Apply(request), &label);
+        self.app().set_pending_slot(slot);
     }
 
     fn ask(&self, title: &str, body: &str, accept: &str, request: ApplyRequest) {
@@ -829,13 +852,13 @@ fn current_caption(adapter: &Adapter, waiting: bool) -> String {
     let mut parts = vec![adapter.link.label().to_owned()];
     parts.extend(adapter.speed_label());
     if let Some(config) = &adapter.config {
-        parts.push(if config.dhcp { "DHCP" } else { "고정 IP" }.into());
         if waiting {
             parts.push("IP 받는 중".into());
         } else if config.is_self_assigned() {
             parts.push("DHCP 응답 없음".into());
         }
     }
+    parts.push(adapter.description.clone());
     parts.join("  ·  ")
 }
 

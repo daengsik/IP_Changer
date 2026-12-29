@@ -8,6 +8,7 @@ export global Icons {
     out property <string> chevron: "M6 9l6 6 6-6";
     out property <string> undo: "M9 14L4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11";
     out property <string> check: "M20 6L9 17l-5-5";
+    out property <string> plus: "M5 12h14M12 5v14";
 }
 
 export component Icon inherits Path {
@@ -58,7 +59,7 @@ export component Button {
     callback clicked;
 
     height: 32px;
-    min-width: root.text == "" ? 32px : 72px;
+    min-width: root.text == "" ? 32px : root.kind == ButtonKind.quiet ? 48px : 72px;
     accessible-role: button;
     accessible-label: root.text == "" ? root.hint : root.text;
     accessible-enabled: root.enabled;
@@ -81,7 +82,7 @@ export component Button {
         animate background { duration: Theme.quick; }
 
         HorizontalLayout {
-            padding-left: root.text == "" ? 8px : 14px;
+            padding-left: root.text == "" ? 8px : root.kind == ButtonKind.quiet ? 10px : 14px;
             padding-right: self.padding-left;
             spacing: 7px;
             alignment: center;
@@ -121,6 +122,7 @@ export component Button {
 
 export component Toggle {
     in property <string> text;
+    in property <string> name: root.text;
     in property <bool> checked;
     in property <bool> enabled: true;
     in property <bool> tab-stop: true;
@@ -129,7 +131,7 @@ export component Toggle {
     height: 24px;
     horizontal-stretch: 0;
     accessible-role: switch;
-    accessible-label: root.text;
+    accessible-label: root.name;
     accessible-checked: root.checked;
     accessible-enabled: root.enabled;
     accessible-action-default => { root.toggled(); }
@@ -137,7 +139,7 @@ export component Toggle {
     HorizontalLayout {
         spacing: 8px;
         alignment: end;
-        Label { text: root.text; color: Theme.ink-soft; font-size: Theme.text-s; }
+        if root.text != "": Label { text: root.text; color: Theme.ink-soft; font-size: Theme.text-s; }
         VerticalLayout {
             alignment: center;
             Rectangle {
@@ -183,12 +185,123 @@ export component Toggle {
     }
 }
 
-export component Field {
+// 링크 LED. state: 0 연결됨, 1 끊김, 2 사용 안 함, 3 기다리는 중
+export component Led inherits Rectangle {
+    in property <int> state;
+    width: 8px;
+    height: 8px;
+    border-radius: 4px;
+    background: root.state == 0 ? Theme.link : root.state == 3 ? Theme.wait : transparent;
+    border-width: root.state == 1 || root.state == 2 ? 1.5px : 0px;
+    border-color: root.state == 1 ? Theme.ink-faint : Theme.field-line;
+    accessible-role: none;
+}
+
+// 설정값과 프리셋이 함께 쓰는 칸의 바탕. 칸마다 테두리를 두지 않고 상태가 있을 때만 드러난다.
+export component CellFace inherits Rectangle {
+    in property <bool> hovered;
+    in property <bool> pressed;
+    in property <bool> focused;
+    in property <bool> invalid;
+    in property <bool> active;
+    Rectangle {
+        x: 3px;
+        y: 3px;
+        width: root.width - 6px;
+        height: root.height - 6px;
+        border-radius: Theme.radius;
+        border-width: root.focused || root.invalid ? 2px : 0px;
+        border-color: root.invalid ? Theme.fail : Theme.focus;
+        background: root.active ? Theme.link-tint
+            : root.focused ? Theme.field
+            : root.pressed ? Theme.selected
+            : root.hovered ? Theme.hover
+            : transparent;
+        animate background { duration: Theme.quick; }
+    }
+}
+
+// 칸을 묶는 판. 줄 사이에만 가는 선을 긋는다.
+export component Panel inherits Rectangle {
+    in property <[length]> rules;
+    background: Theme.surface;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: Theme.line;
+    for y in root.rules: Rectangle {
+        x: Theme.inset;
+        y: y;
+        width: parent.width - 2 * Theme.inset;
+        height: 1px;
+        background: Theme.line;
+    }
+    @children
+}
+
+export component ValueInput inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder;
+    in property <string> name;
+    in property <bool> enabled: true;
+    in property <length> font-size: Theme.text-l;
+    in property <int> font-weight: 400;
+    out property <bool> has-focus: input.has-focus;
+    callback edited(string);
+    callback accepted;
+    callback left;
+    callback escaped;
     forward-focus: input;
-    horizontal-stretch: 1;
-    vertical-stretch: 0;
-    min-width: 120px;
-    preferred-width: 120px;
+    clip: true;
+
+    Label {
+        x: 0px;
+        width: parent.width;
+        height: parent.height;
+        visible: input.text == "" && input.preedit-text == "";
+        text: root.placeholder;
+        font-size: root.font-size;
+        font-weight: root.font-weight;
+        color: Theme.ink-faint;
+        overflow: elide;
+    }
+    input := TextInput {
+        x: 0px;
+        width: max(parent.width, self.preferred-width + 2px);
+        height: parent.height;
+        font-family: Theme.font;
+        font-size: root.font-size;
+        font-weight: root.font-weight;
+        color: root.enabled ? Theme.ink : Theme.ink-faint;
+        selection-background-color: Theme.focus;
+        selection-foreground-color: Theme.dark ? #101214 : #FFFFFF;
+        vertical-alignment: center;
+        enabled: root.enabled;
+        text <=> root.text;
+        accessible-label: root.name;
+        edited => { root.edited(self.text); }
+        accepted => { root.accepted(); }
+        key-pressed(event) => {
+            if event.text == Key.Escape { root.escaped(); return accept; }
+            reject
+        }
+        changed has-focus => {
+            if self.has-focus { self.select-all(); } else { self.clear-selection(); self.x = 0px; root.left(); }
+        }
+        cursor-position-changed(position) => {
+            // 입력 중이 아니거나 다 들어가면 늘 앞부분부터 보여 준다.
+            if !self.has-focus || self.preferred-width <= parent.width {
+                self.x = 0px;
+            } else if position.x + self.x < 0px {
+                self.x = -position.x;
+            } else if position.x + self.x > parent.width - 2px {
+                self.x = parent.width - position.x - 2px;
+            }
+        }
+    }
+}
+
+// 이름표와 값으로 된 칸. 칸 어디를 눌러도 값을 고칠 수 있다.
+export component FieldCell inherits Rectangle {
     in property <string> label;
     in-out property <string> text;
     in property <string> placeholder;
@@ -200,86 +313,71 @@ export component Field {
     callback edited(string);
     callback accepted;
     callback left;
-
+    callback escaped;
+    forward-focus: input;
     accessible-role: groupbox;
     accessible-label: root.label;
 
-
+    touch := TouchArea {
+        enabled: root.enabled && !root.blocked;
+        mouse-cursor: MouseCursor.text;
+        clicked => { input.focus(); }
+    }
+    CellFace {
+        hovered: touch.has-hover || more.has-hover;
+        focused: input.has-focus;
+        invalid: root.invalid;
+    }
     VerticalLayout {
-        spacing: 5px;
+        padding-left: Theme.inset;
+        padding-right: Theme.inset + (root.options.length > 0 ? 18px : 0px);
+        alignment: center;
+        spacing: 1px;
         Label {
             text: root.label;
             font-size: Theme.text-s;
             color: root.invalid ? Theme.fail : Theme.ink-soft;
         }
-        box := Rectangle {
-            height: 32px;
-            border-radius: Theme.radius;
-            background: root.enabled ? Theme.field : transparent;
-            border-width: input.has-focus || root.invalid ? 2px : 1px;
-            border-color: root.invalid ? Theme.fail : input.has-focus ? Theme.focus : root.enabled ? Theme.field-line : Theme.line;
-
-            Label {
-                x: 11px;
-                visible: input.text == "" && input.preedit-text == "";
-                text: root.placeholder;
-                color: Theme.ink-faint;
-            }
-            Rectangle {
-                x: 11px;
-                width: parent.width - 22px - (root.options.length > 0 ? 22px : 0px);
-                clip: true;
-                input := TextInput {
-                    width: max(parent.width, self.preferred-width);
-                    font-family: Theme.font;
-                    font-size: Theme.text-l;
-                    color: root.enabled ? Theme.ink : Theme.ink-faint;
-                    selection-background-color: Theme.focus;
-                    selection-foreground-color: Theme.dark ? #101214 : #FFFFFF;
-                    vertical-alignment: center;
-                    enabled: root.enabled && !root.blocked;
-                    text <=> root.text;
-                    accessible-label: root.label;
-                    edited => { root.edited(self.text); }
-                    accepted => { root.accepted(); }
-                    changed has-focus => {
-                        if self.has-focus { self.select-all(); } else { self.clear-selection(); root.left(); }
-                    }
-                    cursor-position-changed(position) => {
-                        if position.x + self.x < 0px {
-                            self.x = -position.x;
-                        } else if position.x + self.x > parent.width - 2px {
-                            self.x = parent.width - position.x - 2px;
-                        }
-                    }
-                }
-            }
-            if root.options.length > 0: TouchArea {
-                x: parent.width - 32px;
-                width: 32px;
-                enabled: root.enabled && !root.blocked;
-                mouse-cursor: pointer;
-                clicked => { popup.show(); }
-                Icon { commands: Icons.chevron; tint: root.enabled ? Theme.ink-soft : Theme.ink-faint; }
-            }
+        input := ValueInput {
+            height: 19px;
+            name: root.label;
+            text <=> root.text;
+            placeholder: root.placeholder;
+            enabled: root.enabled && !root.blocked;
+            font-size: 14px;
+            edited(value) => { root.edited(value); }
+            accepted => { root.accepted(); }
+            left => { root.left(); }
+            escaped => { root.escaped(); }
+        }
+    }
+    more := TouchArea {
+        x: parent.width - 36px;
+        width: root.options.length > 0 ? 32px : 0px;
+        enabled: root.enabled && !root.blocked && root.options.length > 0;
+        mouse-cursor: pointer;
+        clicked => { popup.show(); }
+        if root.options.length > 0 && root.enabled: Icon {
+            commands: Icons.chevron;
+            tint: more.has-hover ? Theme.ink : Theme.ink-faint;
         }
     }
 
     popup := PopupWindow {
-        x: 0px;
-        y: root.height + 4px;
-        width: root.width;
+        x: 3px;
+        y: root.height + 2px;
+        width: root.width - 6px;
         height: root.options.length * 32px + 8px;
         Rectangle {
             background: Theme.raised;
-            border-radius: Theme.radius;
+            border-radius: 9px;
             border-width: 1px;
             border-color: Theme.field-line;
             VerticalLayout {
                 padding: 4px;
                 for option in root.options: Rectangle {
                     height: 32px;
-                    border-radius: 4px;
+                    border-radius: 5px;
                     background: pick.has-hover ? Theme.hover : transparent;
                     HorizontalLayout {
                         padding-left: 8px;
@@ -303,14 +401,84 @@ export component Field {
     }
 }
 
-// 링크 LED. state: 0 연결됨, 1 끊김, 2 사용 안 함, 3 기다리는 중
-export component Led inherits Rectangle {
-    in property <int> state;
-    width: 8px;
-    height: 8px;
-    border-radius: 4px;
-    background: root.state == 0 ? Theme.link : root.state == 3 ? Theme.wait : transparent;
-    border-width: root.state == 1 || root.state == 2 ? 1.5px : 0px;
-    border-color: root.state == 1 ? Theme.ink-faint : Theme.field-line;
-    accessible-role: none;
+component Segment inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    in property <bool> enabled;
+    in property <bool> tab-stop;
+    callback clicked;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.clicked(); }
+
+    FocusRing { shown: scope.has-focus; radius: 5px; }
+    Label {
+        text: root.text;
+        font-size: Theme.text-s;
+        font-weight: root.selected ? 600 : 400;
+        color: !root.enabled ? Theme.ink-faint : root.selected || touch.has-hover ? Theme.ink : Theme.ink-soft;
+    }
+    scope := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        focus-on-tab-navigation: root.tab-stop;
+        key-pressed(event) => {
+            if event.text == " " || event.text == "\n" { root.clicked(); return accept; }
+            reject
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// 둘 중 하나가 늘 켜져 있는 스위치. 지금 상태를 보여 주면서 바꾸는 버튼을 겸한다.
+export component Segmented inherits Rectangle {
+    in property <string> first;
+    in property <string> second;
+    in property <bool> second-selected;
+    in property <bool> enabled: true;
+    in property <bool> tab-stop: true;
+    callback picked-first;
+    callback picked-second;
+    width: 96px;
+    height: 28px;
+    border-radius: 8px;
+    background: Theme.selected;
+
+    Rectangle {
+        x: root.second-selected ? parent.width / 2 : 2px;
+        y: 2px;
+        width: parent.width / 2 - 2px;
+        height: parent.height - 4px;
+        border-radius: 6px;
+        background: Theme.thumb;
+        animate x { duration: 160ms; easing: ease-out-quart; }
+    }
+    HorizontalLayout {
+        padding: 2px;
+        Segment {
+            text: root.first;
+            selected: !root.second-selected;
+            enabled: root.enabled;
+            tab-stop: root.tab-stop;
+            horizontal-stretch: 1;
+            preferred-width: 1px;
+            clicked => { root.picked-first(); }
+        }
+        Segment {
+            text: root.second;
+            selected: root.second-selected;
+            enabled: root.enabled;
+            tab-stop: root.tab-stop;
+            horizontal-stretch: 1;
+            preferred-width: 1px;
+            clicked => { root.picked-second(); }
+        }
+    }
 }

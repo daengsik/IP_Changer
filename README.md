@@ -10,7 +10,7 @@ Windows에서 이더넷 어댑터의 IP를 프리셋 12개로 바꾸는 프로�
 | 어댑터 조회 | PowerShell | Windows API와 레지스트리 |
 | IP 변경 | PowerShell | `netsh` 한 번. 결과가 다르면 PowerShell로 다시 시도 |
 | 상주 프로세스 | 앱과 PowerShell | 앱 하나 |
-| 화면 구성 | 수동 설정 탭, 프리셋 탭 | 어댑터, 현재 IP, 입력란, 프리셋이 한 화면 |
+| 화면 구성 | 수동 설정 탭, 프리셋 탭 | 한 화면. 표시된 값을 눌러 바로 고침 |
 | 실행 파일 | `v2-python/dist/IPChanger.exe` | `v3-rust/dist/IPChanger.exe` |
 | 파일 크기 | 14.6MB | 7.9MB |
 | 창 크기 | 398×596 | 416×597 |

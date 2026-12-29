@@ -10,10 +10,11 @@ export global Theme {
     out property <bool> dark: Palette.background == root.dark-marker;
 
     out property <color> surface: dark ? #16191B : #FFFFFF;
-    out property <color> rail: dark ? #101214 : #F2F4F4;
+    out property <color> rail: dark ? #101214 : #F1F3F3;
     out property <color> raised: dark ? #1F2427 : #FFFFFF;
-    out property <color> hover: dark ? #22282B : #F2F4F4;
-    out property <color> selected: dark ? #252B2F : #E1E6E6;
+    out property <color> hover: dark ? #22282B : #E9EDED;
+    out property <color> selected: dark ? #2A3135 : #DCE2E2;
+    out property <color> thumb: dark ? #4A545A : #FFFFFF;
     out property <color> ink: dark ? #ECEFF0 : #16191B;
     out property <color> ink-soft: dark ? #A3ADB2 : #566166;
     out property <color> ink-faint: dark ? #7F8A90 : #6B767B;
@@ -37,8 +38,10 @@ export global Theme {
     out property <length> text-s: 12px;
     out property <length> text-m: 13px;
     out property <length> text-l: 15px;
-    out property <length> text-xl: 28px;
-    out property <length> radius: 6px;
+    out property <length> text-xl: 27px;
+    out property <length> radius: 7px;
+    // 패널 안쪽 글자가 시작하는 위치. 패널 밖의 글자도 여기에 맞춘다.
+    out property <length> inset: 14px;
     out property <duration> quick: 120ms;
 
     public function apply(mode: int) {

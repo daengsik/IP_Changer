@@ -1,5 +1,5 @@
 import { Theme } from "theme.slint";
-import { Button, ButtonKind, Field, Label, Toggle, Icon, Icons } from "controls.slint";
+import { Button, ButtonKind, FieldCell, Label, Panel, Toggle } from "controls.slint";
 import { App, Dialog } from "app.slint";
 
 component Sheet inherits Rectangle {
@@ -50,46 +50,72 @@ component PresetSheet inherits Sheet {
     dismissed => { App.dialog = Dialog.none; }
     init => { name.focus(); }
 
-    name := Field {
-        label: "이름";
-        placeholder: "프리셋 " + (App.edit-slot + 1);
-        text <=> App.edit-name;
-        accepted => { App.save-edit(); }
-    }
-    HorizontalLayout {
-        spacing: 12px;
-        Field {
+    Panel {
+        private property <length> cell: 50px;
+        height: 3 * self.cell;
+        background: transparent;
+        rules: [self.cell, 2 * self.cell];
+        name := FieldCell {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.cell;
+            label: "이름";
+            placeholder: "프리셋 " + (App.edit-slot + 1);
+            text <=> App.edit-name;
+            accepted => { App.save-edit(); }
+            escaped => { root.dismissed(); }
+        }
+        FieldCell {
+            x: 0px;
+            y: parent.cell;
+            width: parent.width / 2;
+            height: parent.cell;
             label: "IP 주소";
             text <=> App.edit-ip;
             invalid: App.edit-bad-field == 1;
             edited(value) => { self.text = App.clean(value); App.edit-bad-field = 0; App.edit-message = ""; }
             accepted => { App.save-edit(); }
+            escaped => { root.dismissed(); }
         }
-        Field {
+        FieldCell {
+            x: parent.width / 2;
+            y: parent.cell;
+            width: parent.width / 2;
+            height: parent.cell;
             label: "서브넷 마스크";
             text <=> App.edit-subnet;
             options: App.subnets;
             invalid: App.edit-bad-field == 2;
             edited(value) => { self.text = App.clean(value); App.edit-bad-field = 0; App.edit-message = ""; }
             accepted => { App.save-edit(); }
+            escaped => { root.dismissed(); }
         }
-    }
-    HorizontalLayout {
-        spacing: 12px;
-        Field {
-            label: "기본 게이트웨이";
+        FieldCell {
+            x: 0px;
+            y: 2 * parent.cell;
+            width: parent.width / 2;
+            height: parent.cell;
+            label: "게이트웨이";
+            placeholder: "없음";
             text <=> App.edit-gateway;
             invalid: App.edit-bad-field == 3;
             edited(value) => { self.text = App.clean(value); App.edit-bad-field = 0; App.edit-message = ""; }
             accepted => { App.save-edit(); }
+            escaped => { root.dismissed(); }
         }
-        Field {
+        FieldCell {
+            x: parent.width / 2;
+            y: 2 * parent.cell;
+            width: parent.width / 2;
+            height: parent.cell;
             label: "DNS";
-            placeholder: "비우면 기존 DNS 유지";
+            placeholder: "기존 DNS 유지";
             text <=> App.edit-dns;
             invalid: App.edit-bad-field == 4;
             edited(value) => { self.text = App.clean(value); App.edit-bad-field = 0; App.edit-message = ""; }
             accepted => { App.save-edit(); }
+            escaped => { root.dismissed(); }
         }
     }
     if App.edit-message != "": Label {

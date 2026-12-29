@@ -150,22 +150,19 @@ pub fn parse_form(
         return fail(Field::Ip, "IP 주소를 입력하세요.".into());
     }
     let Ok(ip) = ip_text.parse::<Ipv4Addr>() else {
-        return fail(Field::Ip, "IP 주소는 192.168.0.10 같은 형식으로 입력하세요.".into());
+        return fail(Field::Ip, "192.168.0.10 같은 형식으로 입력하세요.".into());
     };
     if ip.is_loopback() {
-        return fail(Field::Ip, "127.x.x.x는 이 PC 자신을 가리키는 주소라 쓸 수 없습니다.".into());
+        return fail(Field::Ip, "127로 시작하는 주소는 쓸 수 없습니다.".into());
     }
     if ip.octets()[0] == 0 {
         return fail(Field::Ip, "0으로 시작하는 주소는 쓸 수 없습니다.".into());
     }
     if ip.octets()[0] >= 224 {
-        return fail(Field::Ip, "224.0.0.0 이상은 장비에 지정할 수 없는 주소입니다.".into());
+        return fail(Field::Ip, "224 이상으로 시작하는 주소는 쓸 수 없습니다.".into());
     }
     if ip.is_link_local() {
-        return fail(
-            Field::Ip,
-            "169.254.x.x는 자동 할당 전용이라 고정 IP로 쓸 수 없습니다.".into(),
-        );
+        return fail(Field::Ip, "169.254는 자동 할당 전용이라 쓸 수 없습니다.".into());
     }
 
     if subnet.is_empty() {
@@ -173,23 +170,15 @@ pub fn parse_form(
     }
     let prefix = match parse_subnet(subnet) {
         Some(prefix @ 1..=31) => prefix,
-        _ => {
-            return fail(
-                Field::Subnet,
-                "서브넷 마스크는 255.255.255.0 또는 /24처럼 입력하세요.".into(),
-            )
-        }
+        _ => return fail(Field::Subnet, "255.255.255.0 또는 /24로 입력하세요.".into()),
     };
     if prefix < 31 {
         let host = u32::from(ip) & !u32::from(mask_of(prefix));
         if host == 0 {
-            return fail(Field::Ip, format!("네트워크 주소({ip})는 장비에 지정할 수 없습니다."));
+            return fail(Field::Ip, "대역의 첫 주소는 장비에 쓸 수 없습니다.".into());
         }
         if host == !u32::from(mask_of(prefix)) {
-            return fail(
-                Field::Ip,
-                format!("브로드캐스트 주소({ip})는 장비에 지정할 수 없습니다."),
-            );
+            return fail(Field::Ip, "대역의 마지막 주소는 장비에 쓸 수 없습니다.".into());
         }
     }
 
@@ -203,9 +192,7 @@ pub fn parse_form(
                 return fail(Field::Gateway, "게이트웨이로 쓸 수 없는 주소입니다.".into())
             }
             Ok(gw) => Some(gw),
-            Err(_) => {
-                return fail(Field::Gateway, "게이트웨이 주소 형식이 올바르지 않습니다.".into())
-            }
+            Err(_) => return fail(Field::Gateway, "게이트웨이 형식이 올바르지 않습니다.".into()),
         },
     };
 
