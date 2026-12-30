@@ -42,7 +42,7 @@ pub trait Net: Send {
     fn set_enabled(&self, target: &Adapter, enabled: bool) -> Result<Applied>;
     /// 시간이 오래 걸릴 수 있어 바로 반환하고 뒤에서 진행한다.
     fn renew_lease(&self, target: &Adapter);
-    fn answers_ping(&self, ip: Ipv4Addr, timeout: Duration) -> bool;
+    fn answers_ping(&self, source: Ipv4Addr, ip: Ipv4Addr, timeout: Duration) -> bool;
     /// 어댑터나 주소가 바뀔 때마다 `notify`를 부른다.
     fn watch(&mut self, notify: Box<dyn Fn() + Send + Sync>);
 }

@@ -1,13 +1,13 @@
-import { Palette } from "std-widgets.slint";
+import { Palette, StyleMetrics } from "std-widgets.slint";
 import "../assets/fonts/IPChangerSans-Regular.ttf";
 import "../assets/fonts/IPChangerSans-SemiBold.ttf";
 
 // 색은 링크 LED의 의미로만 쓴다. 초록은 연결, 주황은 대기, 빨강은 실패다.
 // 나머지는 전부 무채색이라 상태가 바뀐 곳이 바로 눈에 띈다.
 export global Theme {
-    // Palette.color-scheme은 '시스템 따름'일 때 unknown이 되므로 실제로 적용된 배경색으로 판별한다.
-    property <brush> dark-marker: #1C1C1C;
-    out property <bool> dark: Palette.background == root.dark-marker;
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark
+        || (Palette.color-scheme == ColorScheme.unknown
+            && StyleMetrics.window-background.to-hsv().value < 0.5);
 
     out property <color> surface: dark ? #16191B : #FFFFFF;
     out property <color> rail: dark ? #101214 : #F1F3F3;

@@ -1,13 +1,18 @@
-import { PresetItem } from "app.slint";
+import { AdapterItem, TrayPresetItem } from "app.slint";
 
 export component Tray inherits SystemTrayIcon {
-    in property <[PresetItem]> presets;
+    in property <[AdapterItem]> adapters;
+    in property <int> adapter-index: -1;
+    in property <bool> has-adapter;
+    in property <string> adapter-label: "선택된 어댑터 없음";
+    in property <[TrayPresetItem]> presets;
     in property <bool> linked;
     in property <bool> busy;
     in property <int> close-mode;
     in property <string> summary: "IP Changer";
     callback open;
     callback quit;
+    callback select-adapter(string);
     callback apply-preset(int);
     callback dhcp;
     callback set-close-mode(int);
@@ -20,14 +25,30 @@ export component Tray inherits SystemTrayIcon {
     Menu {
         MenuItem { title: "열기"; activated => { root.open(); } }
         MenuSeparator { }
-        for item[i] in root.presets: MenuItem {
-            title: item.filled ? item.name + "  " + item.ip : item.name;
-            enabled: item.filled && !root.busy;
+        MenuItem { title: root.adapter-label; enabled: false; }
+        if root.adapters.length > 1: Menu {
+            title: "어댑터 선택";
+            for item[i] in root.adapters: MenuItem {
+                title: item.name;
+                enabled: !root.busy;
+                checkable: true;
+                checked: i == root.adapter-index;
+                activated => { root.select-adapter(item.id); }
+            }
+        }
+        MenuSeparator { }
+        for item in root.presets: MenuItem {
+            title: item.name + "  " + item.ip;
+            enabled: root.has-adapter && !root.busy;
             checkable: true;
             checked: item.active;
-            activated => { root.apply-preset(i); }
+            activated => { root.apply-preset(item.slot); }
         }
-        MenuItem { title: "DHCP로 전환"; enabled: !root.busy; activated => { root.dhcp(); } }
+        MenuItem {
+            title: "DHCP로 전환";
+            enabled: root.has-adapter && !root.busy;
+            activated => { root.dhcp(); }
+        }
         MenuSeparator { }
         Menu {
             title: "창을 닫을 때";

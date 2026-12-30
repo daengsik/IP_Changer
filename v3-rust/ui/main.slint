@@ -1,10 +1,10 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Button, ButtonKind, CellFace, FieldCell, Icon, Icons, Label, Led, Panel, Segmented, Toggle, ValueInput } from "controls.slint";
-import { AdapterItem, App, Current, Dialog, PresetItem, Tone } from "app.slint";
+import { AdapterItem, App, Current, Dialog, PresetItem, Tone, TrayPresetItem } from "app.slint";
 import { Dialogs } from "dialogs.slint";
 import { Tray } from "tray.slint";
-export { App, Theme, Tray, Dialog, Tone, AdapterItem, PresetItem, Current }
+export { App, Theme, Tray, Dialog, Tone, AdapterItem, PresetItem, TrayPresetItem, Current }
 
 component AdapterRow inherits Rectangle {
     in property <AdapterItem> item;
@@ -171,7 +171,7 @@ component SettingsButton inherits Rectangle {
     settings := ContextMenuArea {
         enabled: false;
         Menu {
-            MenuItem { title: "새로고침 (F5)"; activated => { App.refresh(); } }
+            MenuItem { title: "새로고침 (F5)"; enabled: !App.busy; activated => { App.refresh(); } }
             MenuSeparator { }
             Menu {
                 title: "테마";
@@ -239,7 +239,7 @@ component CurrentPanel inherits Panel {
                 height: 40px;
                 name: "IP 주소";
                 text <=> App.ip;
-                font-size: Theme.text-xl * min(1, (self.width - 4px) / longest.preferred-width);
+                font-size: Theme.text-xl * clamp((self.width - 4px) / max(1px, longest.preferred-width), 0.5, 1);
                 font-weight: 600;
                 enabled: root.editable && !root.blocked;
                 placeholder: root.off ? "꺼져 있음"
@@ -259,7 +259,12 @@ component CurrentPanel inherits Panel {
             enabled: App.has-adapter && !App.busy;
             tab-stop: !root.blocked;
             picked-first => {
-                if App.current.dhcp && (App.dirty || App.fixing) { App.reset-form(); } else { App.dhcp(); }
+                if App.current.dhcp {
+                    if App.dirty || App.fixing { App.reset-form(); }
+                    else if App.current.ip == "" { App.dhcp(); }
+                } else {
+                    App.dhcp();
+                }
             }
             picked-second => {
                 if App.current.dhcp { App.fixing = true; }
@@ -420,6 +425,7 @@ component PresetCell inherits Rectangle {
         focused: scope.has-focus;
     }
     ContextMenuArea {
+        enabled: root.ready;
         Menu {
             MenuItem { title: "편집"; activated => { App.edit-preset(root.slot); } }
             MenuItem {

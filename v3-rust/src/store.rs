@@ -1,7 +1,10 @@
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::sleep;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -22,6 +25,8 @@ pub struct Preset {
     pub subnet: String,
     pub gateway: String,
     pub dns: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub dns2: String,
 }
 
 impl Preset {
@@ -30,9 +35,14 @@ impl Preset {
     }
 
     fn trimmed(mut self) -> Self {
-        for text in
-            [&mut self.name, &mut self.ip_addr, &mut self.subnet, &mut self.gateway, &mut self.dns]
-        {
+        for text in [
+            &mut self.name,
+            &mut self.ip_addr,
+            &mut self.subnet,
+            &mut self.gateway,
+            &mut self.dns,
+            &mut self.dns2,
+        ] {
             *text = text.trim().to_owned();
         }
         self
@@ -47,6 +57,7 @@ pub fn default_presets() -> Vec<Preset> {
             subnet: "255.255.255.0".into(),
             gateway: format!("192.168.{n}.1"),
             dns: String::new(),
+            dns2: String::new(),
         })
         .collect()
 }
@@ -74,8 +85,14 @@ pub struct WindowRect {
     pub height: u32,
 }
 
-pub struct Store {
+struct StoreInner {
     dir: PathBuf,
+    io_lock: Mutex<()>,
+}
+
+#[derive(Clone)]
+pub struct Store {
+    inner: Arc<StoreInner>,
 }
 
 impl Store {
@@ -89,50 +106,60 @@ impl Store {
 
     pub fn at(dir: PathBuf) -> Self {
         let _ = fs::create_dir_all(&dir);
-        Self { dir }
+        Self { inner: Arc::new(StoreInner { dir, io_lock: Mutex::new(()) }) }
     }
 
     pub fn dir(&self) -> &Path {
-        &self.dir
+        &self.inner.dir
+    }
+
+    fn lock(&self) -> MutexGuard<'_, ()> {
+        self.inner.io_lock.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn path(&self, name: &str) -> PathBuf {
-        self.dir.join(name)
+        self.inner.dir.join(name)
     }
 
-    fn read_presets(path: &Path) -> Option<Vec<Preset>> {
+    fn read_presets_unlocked(path: &Path) -> Option<Vec<Preset>> {
         let mut list: Vec<Preset> = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
-        if list.len() < PRESET_COUNT {
+        if list.is_empty() {
             return None;
         }
-        list.truncate(PRESET_COUNT);
+        if list.len() > PRESET_COUNT {
+            list.truncate(PRESET_COUNT);
+        } else if list.len() < PRESET_COUNT {
+            list.resize(PRESET_COUNT, Preset::default());
+        }
         Some(list.into_iter().map(Preset::trimmed).collect())
     }
 
     pub fn load_presets(&self) -> Vec<Preset> {
+        let _guard = self.lock();
         let main = self.path("preset.json");
-        if let Some(list) = Self::read_presets(&main) {
+        if let Some(list) = Self::read_presets_unlocked(&main) {
             return list;
         }
-        let list =
-            Self::read_presets(&self.path("preset.json.bak")).unwrap_or_else(default_presets);
+        let list = Self::read_presets_unlocked(&self.path("preset.json.bak"))
+            .unwrap_or_else(default_presets);
         // 손상된 원본은 지우지 않고 옆에 남겨 손으로 복구할 수 있게 한다.
         if main.exists() {
             let _ = fs::rename(&main, self.path("preset.json.broken"));
         }
-        let _ = self.write_json("preset.json", &list);
+        let _ = self.write_json_unlocked("preset.json", &list);
         list
     }
 
     pub fn save_presets(&self, presets: &[Preset]) -> Result<()> {
+        let _guard = self.lock();
         let main = self.path("preset.json");
         if main.exists() {
             let _ = fs::copy(&main, self.path("preset.json.bak"));
         }
-        self.write_json("preset.json", &presets)
+        self.write_json_unlocked("preset.json", &presets)
     }
 
-    fn config(&self) -> Map<String, Value> {
+    fn config_unlocked(&self) -> Map<String, Value> {
         fs::read(self.path("config.json"))
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
@@ -141,7 +168,8 @@ impl Store {
 
     /// v2가 쓰는 다른 키를 보존하려고 파일을 다시 읽어 해당 키만 바꾼다.
     fn set_config(&self, key: &str, value: Option<Value>) -> Result<()> {
-        let mut map = self.config();
+        let _guard = self.lock();
+        let mut map = self.config_unlocked();
         match value {
             Some(value) => {
                 map.insert(key.into(), value);
@@ -150,11 +178,12 @@ impl Store {
                 map.shift_remove(key);
             }
         }
-        self.write_json("config.json", &map)
+        self.write_json_unlocked("config.json", &map)
     }
 
     fn config_str(&self, key: &str) -> Option<String> {
-        self.config().get(key)?.as_str().map(str::to_owned)
+        let _guard = self.lock();
+        self.config_unlocked().get(key)?.as_str().map(str::to_owned)
     }
 
     pub fn close_action(&self) -> CloseAction {
@@ -200,7 +229,8 @@ impl Store {
     }
 
     pub fn window(&self) -> Option<WindowRect> {
-        let config = self.config();
+        let _guard = self.lock();
+        let config = self.config_unlocked();
         let values: Vec<i64> =
             config.get("v3_bounds")?.as_array()?.iter().filter_map(Value::as_i64).collect();
         let [x, y, width, height] = values[..] else { return None };
@@ -216,7 +246,7 @@ impl Store {
         self.set_config("v3_bounds", Some(serde_json::json!([r.x, r.y, r.width, r.height])))
     }
 
-    fn history(&self) -> Vec<Value> {
+    fn history_unlocked(&self) -> Vec<Value> {
         fs::read(self.path("history.json"))
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
@@ -224,24 +254,27 @@ impl Store {
     }
 
     pub fn push_history(&self, entry: HistoryEntry) -> Result<()> {
-        let mut items = self.history();
+        let _guard = self.lock();
+        let mut items = self.history_unlocked();
         items.insert(0, entry.to_json());
         items.truncate(HISTORY_MAX);
-        self.write_json("history.json", &items)
+        self.write_json_unlocked("history.json", &items)
     }
 
     /// 이 어댑터에서 가장 최근에 바꾸기 직전의 설정.
     pub fn undo_target(&self, adapter: &str) -> Option<Ipv4Config> {
-        let items = self.history();
+        let _guard = self.lock();
+        let items = self.history_unlocked();
         items.iter().find(|e| is_undoable(e, adapter)).and_then(|e| config_from_json(&e["before"]))
     }
 
     /// 되돌리기가 성공한 뒤에만 부른다. 실패하면 기록이 남아 다시 시도할 수 있다.
     pub fn drop_undo_target(&self, adapter: &str) -> Result<()> {
-        let mut items = self.history();
+        let _guard = self.lock();
+        let mut items = self.history_unlocked();
         if let Some(index) = items.iter().position(|e| is_undoable(e, adapter)) {
             items.remove(index);
-            self.write_json("history.json", &items)?;
+            self.write_json_unlocked("history.json", &items)?;
         }
         Ok(())
     }
@@ -258,7 +291,8 @@ impl Store {
         );
         lines.push(format!("원본 오류: {}", error.detail));
         let detail = lines.join("\n");
-        self.append_log(
+        let _guard = self.lock();
+        self.append_log_unlocked(
             "error.log",
             &format!("---\n[{operation} 실패] {}\n{detail}", error.summary()),
             ERROR_LOG_LINES,
@@ -269,10 +303,11 @@ impl Store {
     pub fn log_timing(&self, operation: &str, engine: &str, millis: u128, note: &str) {
         let line =
             format!("{}  {operation:<10}  {engine:<10}  {millis:>6} ms  {note}", timestamp());
-        self.append_log("timing.log", line.trim_end(), TIMING_LOG_LINES);
+        let _guard = self.lock();
+        self.append_log_unlocked("timing.log", line.trim_end(), TIMING_LOG_LINES);
     }
 
-    fn append_log(&self, name: &str, block: &str, keep: usize) {
+    fn append_log_unlocked(&self, name: &str, block: &str, keep: usize) {
         let path = self.path(name);
         let old = fs::read(&path).unwrap_or_default();
         let old = String::from_utf8_lossy(&old);
@@ -283,7 +318,7 @@ impl Store {
         let _ = write_atomic(&path, (lines.join("\n") + "\n").as_bytes());
     }
 
-    fn write_json<T: Serialize + ?Sized>(&self, name: &str, value: &T) -> Result<()> {
+    fn write_json_unlocked<T: Serialize + ?Sized>(&self, name: &str, value: &T) -> Result<()> {
         let mut out = Vec::new();
         let format = serde_json::ser::PrettyFormatter::with_indent(b"    ");
         value
@@ -295,14 +330,36 @@ impl Store {
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".v3tmp");
-    let tmp = PathBuf::from(tmp);
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = path.with_file_name(format!("{name}.{}.{seq}.v3tmp", std::process::id()));
     let mut file = fs::File::create(&tmp)?;
     file.write_all(bytes)?;
     file.sync_data()?;
     drop(file);
-    fs::rename(&tmp, path)
+    for delay_ms in [10, 20, 40, 80, 160] {
+        match fs::rename(&tmp, path) {
+            Ok(()) => return Ok(()),
+            Err(err)
+                if err.kind() == io::ErrorKind::PermissionDenied
+                    || matches!(err.raw_os_error(), Some(5 | 32)) =>
+            {
+                sleep(Duration::from_millis(delay_ms));
+            }
+            Err(err) => {
+                let _ = fs::remove_file(&tmp);
+                return Err(err);
+            }
+        }
+    }
+    match fs::rename(&tmp, path) {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            let _ = fs::remove_file(&tmp);
+            Err(err)
+        }
+    }
 }
 
 pub struct HistoryEntry {
@@ -330,7 +387,8 @@ impl HistoryEntry {
 }
 
 fn is_undoable(entry: &Value, adapter: &str) -> bool {
-    entry["adapter"].as_str() == Some(adapter) && entry["before"].is_object()
+    entry["adapter"].as_str() == Some(adapter)
+        && config_from_json(&entry["before"]).is_some_and(|c| c.dhcp || c.usable_ip().is_some())
 }
 
 fn config_to_json(config: &Ipv4Config) -> Value {
@@ -451,9 +509,9 @@ mod tests {
         s.set_close_action(CloseAction::Ask).unwrap();
         let rect = WindowRect { x: -5, y: 7, width: 800, height: 600 };
         s.set_window(rect).unwrap();
-        assert_eq!(s.config()["theme"], "darkly");
-        assert_eq!(s.config()["window_geometry"], "480x600+1+2");
-        assert!(!s.config().contains_key("close_action"));
+        assert_eq!(s.config_unlocked()["theme"], "darkly");
+        assert_eq!(s.config_unlocked()["window_geometry"], "480x600+1+2");
+        assert!(!s.config_unlocked().contains_key("close_action"));
         assert_eq!((s.theme(), s.window()), (ThemeMode::Dark, Some(rect)));
     }
 
@@ -480,10 +538,61 @@ mod tests {
             s.push_history(entry("A", None)).unwrap();
             s.log_error("적용", &AppError::new(ErrorKind::Other, "x"), &[("IP", "1".into())]);
         }
-        assert_eq!(s.history().len(), HISTORY_MAX);
+        assert_eq!(s.history_unlocked().len(), HISTORY_MAX);
         assert_eq!(
             fs::read_to_string(s.path("error.log")).unwrap().lines().count(),
             ERROR_LOG_LINES
         );
+    }
+
+    #[test]
+    fn short_preset_list_is_padded_instead_of_discarded() {
+        let s = store();
+        let raw = r#"[
+            {"name":"A","ip_addr":"10.0.0.1","subnet":"255.255.255.0","gateway":"","dns":""},
+            {"name":"B","ip_addr":"10.0.0.2","subnet":"255.255.255.0","gateway":"","dns":""},
+            {"name":"C","ip_addr":"10.0.0.3","subnet":"255.255.255.0","gateway":"","dns":""}
+        ]"#;
+        fs::write(s.path("preset.json"), raw).unwrap();
+        let list = s.load_presets();
+        assert_eq!(list.len(), PRESET_COUNT);
+        assert_eq!(
+            [list[0].name.as_str(), list[1].name.as_str(), list[2].name.as_str()],
+            ["A", "B", "C"]
+        );
+        assert!(list[3..].iter().all(Preset::is_empty));
+        assert!(!s.path("preset.json.broken").exists());
+    }
+
+    #[test]
+    fn preset_dns2_round_trips_and_omits_when_empty() {
+        let s = store();
+        let v2_json = r#"{"name":"현장","ip_addr":"10.1.1.5","subnet":"255.255.255.0","gateway":"","dns":"1.1.1.1"}"#;
+        let parsed: Preset = serde_json::from_str(v2_json).unwrap();
+        assert_eq!(parsed.dns2, "");
+        let out = serde_json::to_string(&parsed).unwrap();
+        assert!(!out.contains("dns2"));
+
+        let mut list = default_presets();
+        list[0].dns = "1.1.1.1".into();
+        list[0].dns2 = " 8.8.8.8 ".into();
+        s.save_presets(&list).unwrap();
+        let loaded = s.load_presets();
+        assert_eq!(loaded[0].dns2, "8.8.8.8");
+    }
+
+    #[test]
+    fn undo_skips_unrestorable_before_entries() {
+        let s = store();
+        s.push_history(entry("A", Some(config("10.0.0.1", false)))).unwrap();
+        s.push_history(entry(
+            "A",
+            Some(Ipv4Config { ip: None, prefix: 24, gateway: None, dns: vec![], dhcp: false }),
+        ))
+        .unwrap();
+        s.push_history(entry("A", Some(config("169.254.1.1", false)))).unwrap();
+        assert_eq!(s.undo_target("A"), Some(config("10.0.0.1", false)));
+        s.drop_undo_target("A").unwrap();
+        assert_eq!(s.undo_target("A"), None);
     }
 }

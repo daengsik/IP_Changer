@@ -1,5 +1,16 @@
 name: v3 on Windows
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths:
+      - 'v3-rust/**'
+      - '.github/workflows/v3-windows.yml'
+  pull_request:
+    branches: [master]
+    paths:
+      - 'v3-rust/**'
+      - '.github/workflows/v3-windows.yml'
 permissions:
   contents: read
 jobs:
@@ -39,6 +50,14 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - name: Format
+        shell: powershell
+        working-directory: v3-rust
+        run: cargo fmt --check
+      - name: Clippy
+        shell: powershell
+        working-directory: v3-rust
+        run: cargo clippy --all-targets --locked -- -D warnings
       - name: Tests
         shell: powershell
         working-directory: v3-rust

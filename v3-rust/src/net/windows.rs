@@ -62,7 +62,11 @@ impl WindowsNet {
             .creation_flags(CREATE_NO_WINDOW)
             .output()
             .map_err(|e| AppError::new(ErrorKind::Other, format!("netsh 실행 실패: {e}")))?;
-        Ok(decode_oem(&output.stdout).trim().to_owned())
+        let out = decode_oem(&output.stdout);
+        let err = decode_oem(&output.stderr);
+        let parts: Vec<&str> =
+            [out.trim(), err.trim()].into_iter().filter(|s| !s.is_empty()).collect();
+        Ok(parts.join("\n"))
     }
 
     fn powershell(&self, body: &str) -> Result<Vec<String>> {
@@ -80,11 +84,20 @@ impl WindowsNet {
             .output()
             .map_err(|e| AppError::new(ErrorKind::Other, format!("PowerShell 실행 실패: {e}")))?;
         let text = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stderr = stderr.trim();
         let mut lines: Vec<String> =
             text.lines().map(|l| l.trim().to_owned()).filter(|l| !l.is_empty()).collect();
         match lines.pop() {
             Some(last) if last == "OK" => Ok(lines),
-            Some(last) => Err(AppError::from_tool_output(last.trim_start_matches("ERR: "))),
+            Some(last) => {
+                let mut detail = last.trim_start_matches("ERR: ").to_owned();
+                if !stderr.is_empty() {
+                    detail = format!("{detail} (stderr: {stderr})");
+                }
+                Err(AppError::from_tool_output(&detail))
+            }
+            None if !stderr.is_empty() => Err(AppError::from_tool_output(stderr)),
             None => Err(AppError::new(ErrorKind::Other, "PowerShell이 아무 결과도 남기지 않음")),
         }
     }
@@ -95,11 +108,24 @@ impl WindowsNet {
             self.set_enabled(target, true)?;
         } else if let Some(index) = target.if_index {
             return Ok(index);
+        } else {
+            let live = live_interfaces()?;
+            if let Some(entry) = live.get(&target.guid) {
+                return entry.if_index.ok_or_else(|| {
+                    AppError::new(ErrorKind::Other, "이 어댑터에 IPv4 프로토콜이 꺼져 있습니다.")
+                });
+            }
         }
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            if let Some(index) = live_interfaces()?.get(&target.guid).map(|l| l.if_index) {
-                return Ok(index);
+            if let Some(entry) = live_interfaces()?.get(&target.guid) {
+                if let Some(index) = entry.if_index {
+                    return Ok(index);
+                }
+                return Err(AppError::new(
+                    ErrorKind::Other,
+                    "이 어댑터에 IPv4 프로토콜이 꺼져 있습니다.",
+                ));
             }
             if Instant::now() > deadline {
                 return Err(AppError::new(
@@ -116,9 +142,9 @@ impl WindowsNet {
         target: &Adapter,
         index: u32,
         plan: &StaticPlan,
-    ) -> Result<Vec<String>> {
+        released: &mut Vec<String>,
+    ) -> Result<()> {
         let live = live_interfaces()?;
-        let mut released = vec![];
         for (guid, other) in live.iter().filter(|(guid, _)| **guid != target.guid) {
             if other.addresses.iter().any(|a| a.ip == plan.ip) {
                 delete_live_address(other.luid, plan.ip);
@@ -137,11 +163,11 @@ impl WindowsNet {
             releases.push(release);
         }
         let output = self.netsh(&static_script(index, plan, &releases))?;
-        confirm(&output, || static_mismatch(&target.guid, plan))?;
-        Ok(released)
+        confirm(&output, || static_mismatch(&target.guid, plan))
     }
 
     fn static_powershell(&self, target: &Adapter, plan: &StaticPlan) -> Result<Vec<String>> {
+        let guid = target.guid.replace('\'', "''");
         let gateway = plan.gateway.map(|gw| format!("-DefaultGateway '{gw}'")).unwrap_or_default();
         let dns = match &plan.dns {
             DnsPlan::Keep => String::new(),
@@ -154,7 +180,7 @@ impl WindowsNet {
             ),
         };
         let script = include_str!("static_fallback.ps1")
-            .replace("__GUID__", &target.guid)
+            .replace("__GUID__", &guid)
             .replace("__IP__", &plan.ip.to_string())
             .replace("__PREFIX__", &plan.prefix.to_string())
             .replace("__GATEWAY__", &gateway)
@@ -189,6 +215,16 @@ impl Net for WindowsNet {
         let live = live_interfaces()?;
         let mut adapters: Vec<Adapter> = present_devices()
             .into_iter()
+            .filter(|device| {
+                if let Some(entry) = live.get(&device.guid) {
+                    if entry.if_type == IF_TYPE_LOOPBACK || entry.if_type == IF_TYPE_TUNNEL {
+                        return false;
+                    }
+                } else if device.has_other_problem {
+                    return false;
+                }
+                true
+            })
             .map(|device| {
                 build_adapter(device.guid, Some((device.description, device.disabled)), &live)
             })
@@ -201,21 +237,50 @@ impl Net for WindowsNet {
                 .collect();
         }
         adapters.sort_by(|a, b| {
-            (a.link == LinkState::Disabled, &a.name).cmp(&(b.link == LinkState::Disabled, &b.name))
+            (
+                a.link == LinkState::Disabled,
+                a.link != LinkState::Up,
+                is_virtual_description(&a.description),
+                &a.name,
+            )
+                .cmp(&(
+                    b.link == LinkState::Disabled,
+                    b.link != LinkState::Up,
+                    is_virtual_description(&b.description),
+                    &b.name,
+                ))
         });
         Ok(adapters)
     }
 
     fn apply_static(&self, target: &Adapter, plan: &StaticPlan) -> Result<Applied> {
         let index = self.ensure_index(target)?;
-        self.with_fallback(
-            || self.static_native(target, index, plan),
-            || self.static_powershell(target, plan),
-        )
+        let mut pre_released = Vec::new();
+        match self.static_native(target, index, plan, &mut pre_released) {
+            Ok(()) => {
+                Ok(Applied { engine: Engine::Native, released: pre_released, note: String::new() })
+            }
+            Err(error) if error.kind == ErrorKind::AccessDenied => Err(error),
+            Err(first) => match self.static_powershell(target, plan) {
+                Ok(mut released) => {
+                    for name in pre_released {
+                        if !released.contains(&name) {
+                            released.push(name);
+                        }
+                    }
+                    Ok(Applied { engine: Engine::PowerShell, released, note: first.detail })
+                }
+                Err(second) => Err(AppError::new(
+                    second.kind,
+                    format!("{} / 1차 시도: {}", second.detail, first.detail),
+                )),
+            },
+        }
     }
 
     fn apply_dhcp(&self, target: &Adapter) -> Result<Applied> {
         let index = self.ensure_index(target)?;
+        let guid = target.guid.replace('\'', "''");
         self.with_fallback(
             || {
                 let output = self.netsh(&dhcp_script(index))?;
@@ -223,24 +288,22 @@ impl Net for WindowsNet {
                 Ok(vec![])
             },
             || {
-                self.powershell(
-                    &include_str!("dhcp_fallback.ps1").replace("__GUID__", &target.guid),
-                )
-                .map(|_| vec![])
+                self.powershell(&include_str!("dhcp_fallback.ps1").replace("__GUID__", &guid))
+                    .map(|_| vec![])
             },
         )
     }
 
     fn set_enabled(&self, target: &Adapter, enabled: bool) -> Result<Applied> {
+        let guid = target.guid.replace('\'', "''");
         self.with_fallback(
             || change_device_state(&target.guid, enabled).map(|()| vec![]),
             || {
                 let verb = if enabled { "Enable" } else { "Disable" };
                 self.powershell(&format!(
-                    "$a = Get-NetAdapter -ErrorAction Stop | Where-Object {{ $_.InterfaceGuid -eq '{}' }}\n\
+                    "$a = Get-NetAdapter -ErrorAction Stop | Where-Object {{ $_.InterfaceGuid -eq '{guid}' }}\n\
                      if (-not $a) {{ throw 'No MSFT_NetAdapter objects found' }}\n\
                      $a | {verb}-NetAdapter -Confirm:$false -ErrorAction Stop",
-                    target.guid
                 ))
                 .map(|_| vec![])
             },
@@ -271,7 +334,7 @@ impl Net for WindowsNet {
         });
     }
 
-    fn answers_ping(&self, ip: Ipv4Addr, timeout: Duration) -> bool {
+    fn answers_ping(&self, source: Ipv4Addr, ip: Ipv4Addr, timeout: Duration) -> bool {
         unsafe {
             let handle = IcmpCreateFile();
             if handle == INVALID_HANDLE_VALUE {
@@ -279,8 +342,12 @@ impl Net for WindowsNet {
             }
             let payload = [0u8; 8];
             let mut reply = [0u64; 32];
-            let count = IcmpSendEcho(
+            let count = IcmpSendEcho2Ex(
                 handle,
+                null_mut(),
+                None,
+                null(),
+                u32::from_ne_bytes(source.octets()),
                 u32::from_ne_bytes(ip.octets()),
                 payload.as_ptr().cast(),
                 payload.len() as u16,
@@ -377,16 +444,29 @@ fn static_mismatch(guid: &str, plan: &StaticPlan) -> Option<String> {
     if saved.ip != Some(plan.ip) || saved.prefix != plan.prefix {
         return Some(format!("저장된 IP가 다름 ({:?}/{})", saved.ip, saved.prefix));
     }
-    let live = live_interfaces().ok()?;
+    let live = match live_interfaces() {
+        Ok(map) => map,
+        Err(error) => return Some(format!("어댑터 상태 재조회 실패 ({})", error.detail)),
+    };
     let live = live.get(guid);
     if let Some(live) = live.filter(|l| l.up) {
         if !live.addresses.iter().any(|a| a.ip == plan.ip) {
             return Some("어댑터에 IP가 아직 올라오지 않음".into());
         }
     }
-    let gateway = live.and_then(|l| l.gateway).or(saved.gateway);
-    if plan.gateway.is_some() && gateway != plan.gateway && saved.gateway != plan.gateway {
-        return Some(format!("게이트웨이가 다름 ({gateway:?})"));
+    let live_gw = live.and_then(|l| l.gateway);
+    let gateway = live_gw.or(saved.gateway);
+    match plan.gateway {
+        Some(wanted) => {
+            if gateway != Some(wanted) && saved.gateway != Some(wanted) {
+                return Some(format!("게이트웨이가 다름 ({gateway:?})"));
+            }
+        }
+        None => {
+            if saved.gateway.is_some() || live.is_some_and(|l| l.up && l.gateway.is_some()) {
+                return Some(format!("기존 게이트웨이가 남아 있음 ({gateway:?})"));
+            }
+        }
     }
     match &plan.dns {
         DnsPlan::Replace(wanted) if *wanted != saved.static_dns => {
@@ -398,8 +478,11 @@ fn static_mismatch(guid: &str, plan: &StaticPlan) -> Option<String> {
 
 fn dhcp_mismatch(guid: &str) -> Option<String> {
     match SavedConfig::read(guid) {
-        Some(saved) if saved.dhcp => None,
-        Some(_) => Some("DHCP가 켜지지 않음".into()),
+        Some(saved) if !saved.dhcp => Some("DHCP가 켜지지 않음".into()),
+        Some(saved) if !saved.static_dns.is_empty() => {
+            Some(format!("정적 DNS가 남아 있음 ({:?})", saved.static_dns))
+        }
+        Some(_) => None,
         None => Some("레지스트리에 어댑터 설정이 없음".into()),
     }
 }
@@ -411,7 +494,7 @@ struct LiveAddress {
 
 struct Live {
     luid: NET_LUID_LH,
-    if_index: u32,
+    if_index: Option<u32>,
     if_type: u32,
     name: String,
     description: String,
@@ -468,7 +551,8 @@ fn live_interfaces() -> Result<HashMap<String, Live>> {
             next = a.Next;
             let mut live = Live {
                 luid: a.Luid,
-                if_index: a.Anonymous1.Anonymous.IfIndex,
+                if_index: (a.Anonymous1.Anonymous.IfIndex != 0)
+                    .then_some(a.Anonymous1.Anonymous.IfIndex),
                 if_type: a.IfType,
                 name: wide(a.FriendlyName),
                 description: wide(a.Description),
@@ -508,6 +592,28 @@ struct Device {
     guid: String,
     description: String,
     disabled: bool,
+    has_other_problem: bool,
+}
+
+fn is_virtual_description(desc: &str) -> bool {
+    let lower = desc.to_lowercase();
+    [
+        "hyper-v",
+        "virtual",
+        "vmware",
+        "vbox",
+        "wsl",
+        "bluetooth",
+        "tap-windows",
+        "wireguard",
+        "tailscale",
+        "zerotier",
+        "wintun",
+        "nordlynx",
+        "km-test",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
 }
 
 /// 네트워크 장치 목록을 훑는 핸들. 꺼진 어댑터는 IP Helper API에 나오지 않아 장치 관리자 쪽에서 찾는다.
@@ -576,6 +682,7 @@ fn present_devices() -> Vec<Device> {
                     .or_else(|| list.property(&data, SPDRP_DEVICEDESC))
                     .unwrap_or_default(),
                 disabled: status & DN_HAS_PROBLEM != 0 && problem == PROBLEM_DISABLED,
+                has_other_problem: status & DN_HAS_PROBLEM != 0 && problem != PROBLEM_DISABLED,
             })
         })
         .collect()
@@ -656,7 +763,7 @@ fn build_adapter(
         .or_else(|| connection_name(&guid))
         .unwrap_or_else(|| description.clone());
     Adapter {
-        if_index: live.map(|l| l.if_index),
+        if_index: live.and_then(|l| l.if_index),
         speed_bps: live.map_or(0, |l| l.speed_bps),
         config: (!disabled).then(|| merge_config(live, SavedConfig::read(&guid))),
         name,
@@ -712,7 +819,9 @@ impl SavedConfig {
                 .and_then(|s| s.parse().ok())
                 .filter(|ip: &Ipv4Addr| !ip.is_unspecified()),
             prefix: first("SubnetMask").and_then(|s| parse_subnet(&s)).unwrap_or(24),
-            gateway: first("DefaultGateway").and_then(|s| s.parse().ok()),
+            gateway: first("DefaultGateway")
+                .and_then(|s| s.parse().ok())
+                .filter(|ip: &Ipv4Addr| !ip.is_unspecified()),
             static_dns: key
                 .get_string("NameServer")
                 .unwrap_or_default()
@@ -734,7 +843,7 @@ fn saved_addresses(live: &HashMap<String, Live>) -> Vec<SavedAddress> {
             }
             let list = |name| key.get_multi_string(name).unwrap_or_default();
             Some(SavedAddress {
-                if_index: live.get(&guid.to_uppercase()).map(|l| l.if_index),
+                if_index: live.get(&guid.to_uppercase()).and_then(|l| l.if_index),
                 addresses: list("IPAddress"),
                 masks: list("SubnetMask"),
                 guid: guid.to_uppercase(),
@@ -873,10 +982,29 @@ mod tests {
         assert_ne!(find().link, LinkState::Disabled);
         native("꺼진 뒤 고정 IP", &|| {
             net.set_enabled(&find(), false)?;
-            net.apply_static(&find(), &plan(12, DnsPlan::Replace(vec![])))
+            net.apply_static(&find(), &plan(12, DnsPlan::Replace(dns.clone())))
         });
 
         native("DHCP", &|| net.apply_dhcp(&find()));
+        assert!(find().config.unwrap().dhcp);
+        assert!(SavedConfig::read(&find().guid).unwrap().static_dns.is_empty());
+
+        let no_gw_plan = StaticPlan {
+            ip: Ipv4Addr::new(10, 99, 88, 14),
+            prefix: 24,
+            gateway: None,
+            dns: DnsPlan::Replace(vec![]),
+        };
+        native("게이트웨이 설정", &|| net.apply_static(&find(), &plan(14, DnsPlan::Keep)));
+        assert_eq!(find().config.unwrap().gateway, Some(Ipv4Addr::new(10, 99, 88, 1)));
+        native("게이트웨이 제거", &|| net.apply_static(&find(), &no_gw_plan));
+        assert_eq!(find().config.unwrap().gateway, None);
+        let _ = net.answers_ping(
+            Ipv4Addr::new(10, 99, 88, 14),
+            Ipv4Addr::new(10, 99, 88, 250),
+            Duration::from_millis(150),
+        );
+        native("DHCP 복귀", &|| net.apply_dhcp(&find()));
         assert!(find().config.unwrap().dhcp);
         let other = std::env::var("IPCHANGER_TEST_OTHER").expect("같은 IP를 줄 다른 어댑터 이름");
         let other = || net.snapshot().unwrap().into_iter().find(|a| a.name == other).unwrap();

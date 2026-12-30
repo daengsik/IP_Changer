@@ -20,7 +20,9 @@ use crate::net::Net;
 use crate::shell::{self, InstanceGuard};
 use crate::store::{CloseAction, Preset, Store, ThemeMode, WindowRect};
 use crate::worker::{ApplyRequest, Command, Event, LeaseEvent, Operation, Worker};
-use crate::{AdapterItem, App, Current, Dialog, MainWindow, PresetItem, Tone, Tray};
+use crate::{
+    AdapterItem, App, Current, Dialog, MainWindow, PresetItem, Tone, Tray, TrayPresetItem,
+};
 
 const DEFAULT_SIZE: (f32, f32) = (400.0, 558.0);
 
@@ -71,7 +73,7 @@ struct State {
     filled: Form,
     /// 확인 창에서 '계속'을 누르면 보낼 요청.
     pending: Option<ApplyRequest>,
-    waiting_lease: bool,
+    waiting_lease: Option<String>,
 }
 
 impl State {
@@ -99,7 +101,7 @@ pub fn run(
 ) -> Result<(), PlatformError> {
     let (commands, command_queue) = channel();
     let (event_sender, events) = channel();
-    let (worker_store, notify) = (Store::at(store.dir().to_owned()), commands.clone());
+    let (worker_store, notify) = (store.clone(), commands.clone());
     // 창을 만드는 동안 어댑터 조회를 먼저 시작해 첫 화면에 바로 값이 보이게 한다.
     let worker = thread::spawn(move || {
         let emit = move |event| {
@@ -180,6 +182,7 @@ impl Controller {
         wire!(app, on_save_edit, |c| c.save_editor());
         wire!(app, on_edit_from_current, |c| c.fill_editor());
         wire!(app, on_confirm_accepted, |c| c.confirm());
+        wire!(app, on_confirm_cancelled, |c| c.state.borrow_mut().pending = None);
         wire!(app, on_close_chosen, |c, choice, remember| c.close_chosen(choice, remember));
         wire!(app, on_set_theme, |c, mode| c.set_theme(mode));
         wire!(app, on_set_close_mode, |c, mode| c.set_close_mode(mode));
@@ -189,6 +192,7 @@ impl Controller {
         if let Some(tray) = &self.tray {
             wire!(tray, on_open, |c| c.show_window());
             wire!(tray, on_quit, |c| c.quit());
+            wire!(tray, on_select_adapter, |c, guid| c.select(&guid));
             wire!(tray, on_apply_preset, |c, slot| c.apply_preset(slot as usize));
             wire!(tray, on_dhcp, |c| c.start(|guid| Command::Dhcp { guid }, "DHCP로 전환하는 중"));
             wire!(tray, on_set_close_mode, |c, mode| c.set_close_mode(mode));
@@ -224,18 +228,24 @@ impl Controller {
         let app = self.app();
         let state = self.state.borrow();
         let current = state.current();
-        let waiting = |a: &Adapter| state.waiting_lease && Some(&a.guid) == state.selected.as_ref();
+        let waiting = |a: &Adapter| state.waiting_lease.as_deref() == Some(a.guid.as_str());
 
-        let rows = state.adapters.iter().map(|a| AdapterItem {
-            id: a.guid.as_str().into(),
-            name: a.name.as_str().into(),
-            caption: format!("{}  ·  {}", row_caption(a), a.description).into(),
-            state: led(a, waiting(a)),
-            enabled: a.link != LinkState::Disabled,
-        });
-        app.set_adapters(ModelRc::new(VecModel::from_iter(rows)));
+        let rows: Vec<AdapterItem> = state
+            .adapters
+            .iter()
+            .map(|a| AdapterItem {
+                id: a.guid.as_str().into(),
+                name: a.name.as_str().into(),
+                caption: format!("{}  ·  {}", row_caption(a), a.description).into(),
+                state: led(a, waiting(a)),
+                enabled: a.link != LinkState::Disabled,
+            })
+            .collect();
+        let adapter_rows = ModelRc::new(VecModel::from_iter(rows));
+        app.set_adapters(adapter_rows.clone());
         let index = state.adapters.iter().position(|a| Some(&a.guid) == state.selected.as_ref());
-        app.set_adapter_index(index.map_or(-1, |i| i as i32));
+        let adapter_index = index.map_or(-1, |i| i as i32);
+        app.set_adapter_index(adapter_index);
         app.set_loaded(state.loaded);
         app.set_has_adapter(current.is_some());
         app.set_current(current.map_or_else(Current::default, |a| {
@@ -261,21 +271,46 @@ impl Controller {
         });
         app.set_undo_hint(undo.unwrap_or_default().into());
 
-        let in_use = current
-            .filter(|a| a.link != LinkState::Disabled)
-            .and_then(|a| a.config.as_ref()?.usable_ip())
-            .map(|ip| ip.to_string());
-        let presets = state.presets.iter().enumerate().map(|(i, p)| PresetItem {
-            name: preset_name(p, i).into(),
-            ip: p.ip_addr.as_str().into(),
-            filled: !p.is_empty(),
-            active: !p.is_empty() && in_use.as_deref() == Some(&p.ip_addr),
-        });
-        let presets = ModelRc::new(VecModel::from_iter(presets));
-        app.set_presets(presets.clone());
+        let active_config =
+            current.filter(|a| a.link != LinkState::Disabled).and_then(|a| a.config.as_ref());
+        let mut tray_presets = Vec::new();
+        let presets: Vec<PresetItem> = state
+            .presets
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let active = active_config.is_some_and(|cfg| preset_matches(p, cfg));
+                let name = preset_name(p, i);
+                if !p.is_empty() {
+                    tray_presets.push(TrayPresetItem {
+                        slot: i as i32,
+                        name: name.as_str().into(),
+                        ip: p.ip_addr.as_str().into(),
+                        active,
+                    });
+                }
+                PresetItem {
+                    name: name.into(),
+                    ip: p.ip_addr.as_str().into(),
+                    filled: !p.is_empty(),
+                    active,
+                }
+            })
+            .collect();
+        app.set_presets(ModelRc::new(VecModel::from_iter(presets)));
 
         if let Some(tray) = &self.tray {
-            tray.set_presets(presets);
+            tray.set_adapters(adapter_rows);
+            tray.set_adapter_index(adapter_index);
+            tray.set_has_adapter(current.is_some());
+            tray.set_adapter_label(
+                match current {
+                    Some(a) => format!("어댑터: {} ({})", a.name, row_caption(a)),
+                    None => "선택된 어댑터 없음".into(),
+                }
+                .into(),
+            );
+            tray.set_presets(ModelRc::new(VecModel::from_iter(tray_presets)));
             tray.set_linked(current.is_some_and(|a| a.link == LinkState::Up));
             tray.set_summary(
                 match current {
@@ -358,20 +393,25 @@ impl Controller {
 
     fn on_event(&self, event: Event) {
         match event {
-            Event::Snapshot(adapters) => self.on_snapshot(adapters),
+            Event::Snapshot { adapters, manual } => self.on_snapshot(adapters, manual),
             Event::SnapshotFailed { error, detail } => {
                 self.status(Tone::Bad, "어댑터를 불러오지 못했습니다", None);
                 self.show_error("어댑터를 불러오지 못했습니다", &error, &detail);
             }
-            Event::Finished { operation, adapter, released, elapsed } => {
+            Event::Finished { guid, operation, adapter, released, elapsed } => {
                 self.set_busy(false);
-                self.finish(operation, &adapter, &released, elapsed);
+                self.finish(&guid, operation, &adapter, &released, elapsed);
                 self.render();
                 self.sync_form(true);
             }
-            Event::Failed { operation, error, detail } => {
+            Event::Failed { guid, operation, error, detail } => {
                 self.set_busy(false);
-                self.state.borrow_mut().waiting_lease = false;
+                {
+                    let mut state = self.state.borrow_mut();
+                    if guid.is_none() || state.waiting_lease.as_deref() == guid.as_deref() {
+                        state.waiting_lease = None;
+                    }
+                }
                 self.render();
                 let title = format!("{} 실패", operation.label());
                 self.status(Tone::Bad, title.as_str(), None);
@@ -388,30 +428,53 @@ impl Controller {
                     ApplyRequest { ignore_conflict: true, ..request },
                 );
             }
-            Event::Lease(event) => {
-                self.state.borrow_mut().waiting_lease = false;
+            Event::Lease { guid, adapter, event } => {
+                let is_current = {
+                    let mut state = self.state.borrow_mut();
+                    if state.waiting_lease.as_deref() == Some(guid.as_str()) {
+                        state.waiting_lease = None;
+                    }
+                    state.selected.as_deref() == Some(guid.as_str())
+                };
                 self.render();
-                self.sync_form(false);
+                if is_current {
+                    self.sync_form(false);
+                }
+                let prefix = if is_current { String::new() } else { format!("{adapter}: ") };
                 match event {
                     LeaseEvent::Acquired { ip, elapsed } => {
-                        self.status(Tone::Good, format!("DHCP로 받은 IP: {ip}"), Some(elapsed));
+                        self.status(
+                            Tone::Good,
+                            format!("{prefix}DHCP로 받은 IP: {ip}"),
+                            Some(elapsed),
+                        );
                     }
                     LeaseEvent::NoCable => self.status(
                         Tone::Warn,
-                        "DHCP로 바꿨습니다. 케이블을 연결하면 IP를 받습니다",
+                        format!("{prefix}DHCP로 바꿨습니다. 케이블을 연결하면 IP를 받습니다"),
                         None,
                     ),
                     LeaseEvent::NoServer => self.status(
                         Tone::Warn,
-                        "DHCP 서버가 응답하지 않습니다. 케이블과 공유기를 확인하세요",
+                        format!(
+                            "{prefix}DHCP 서버가 응답하지 않습니다. 케이블과 공유기를 확인하세요"
+                        ),
                         None,
                     ),
+                }
+            }
+            Event::LeaseCancelled { guid } => {
+                let mut state = self.state.borrow_mut();
+                if state.waiting_lease.as_deref() == Some(guid.as_str()) {
+                    state.waiting_lease = None;
+                    drop(state);
+                    self.render();
                 }
             }
         }
     }
 
-    fn on_snapshot(&self, adapters: Vec<Adapter>) {
+    fn on_snapshot(&self, adapters: Vec<Adapter>, manual: bool) {
         let (first, was_present) = {
             let state = self.state.borrow();
             (!state.loaded, state.current().is_some())
@@ -434,7 +497,7 @@ impl Controller {
         }
         let is_present = self.state.borrow().current().is_some();
         self.render();
-        self.sync_form(first || was_present != is_present);
+        self.sync_form(first || manual || was_present != is_present);
         if first {
             self.status(Tone::Info, "", None);
             let millis = self.started.elapsed().as_millis();
@@ -448,10 +511,19 @@ impl Controller {
             );
         } else if !was_present && is_present {
             self.status(Tone::Info, "어댑터가 다시 연결되었습니다", None);
+        } else if manual {
+            self.status(Tone::Info, "새로고침했습니다", None);
         }
     }
 
-    fn finish(&self, operation: Operation, adapter: &str, released: &[String], elapsed: Duration) {
+    fn finish(
+        &self,
+        guid: &str,
+        operation: Operation,
+        adapter: &str,
+        released: &[String],
+        elapsed: Duration,
+    ) {
         let mut text = match &operation {
             Operation::Static { ip, preset_name: Some(name) } => format!("{name} 적용됨, {ip}"),
             Operation::Static { ip, preset_name: None } => format!("{ip} 적용됨"),
@@ -465,15 +537,22 @@ impl Controller {
         }
         let waiting = {
             let mut state = self.state.borrow_mut();
-            state.waiting_lease = match operation {
+            let starts_lease = match operation {
                 Operation::Dhcp => true,
                 Operation::Undo => state
-                    .current()
+                    .adapters
+                    .iter()
+                    .find(|a| a.guid == guid)
                     .and_then(|a| a.config.as_ref())
                     .is_some_and(|c| c.dhcp && c.usable_ip().is_none()),
                 _ => false,
             };
-            state.waiting_lease
+            if starts_lease {
+                state.waiting_lease = Some(guid.to_owned());
+            } else if state.waiting_lease.as_deref() == Some(guid) {
+                state.waiting_lease = None;
+            }
+            starts_lease
         };
         self.status(if waiting { Tone::Busy } else { Tone::Good }, text, Some(elapsed));
     }
@@ -488,11 +567,7 @@ impl Controller {
         if self.is_busy() {
             return;
         }
-        {
-            let mut state = self.state.borrow_mut();
-            state.selected = Some(guid.to_owned());
-            state.waiting_lease = false;
-        }
+        self.state.borrow_mut().selected = Some(guid.to_owned());
         self.render();
         self.sync_form(true);
         self.status(Tone::Info, "", None);
@@ -503,21 +578,39 @@ impl Controller {
         if self.is_busy() {
             return;
         }
-        self.sync_form(true);
-        self.status(Tone::Info, "새로고침했습니다", None);
-        let _ = self.commands.send(Command::Refresh);
+        self.status(Tone::Busy, "새로고침하는 중", None);
+        let _ = self.commands.send(Command::Refresh { manual: true });
     }
 
     fn toggle_adapter(&self, guid: &str) {
-        let guid = guid.to_owned();
-        let enabled = self
-            .state
-            .borrow()
-            .adapters
-            .iter()
-            .any(|a| a.guid == guid && a.link == LinkState::Disabled);
+        if self.is_busy() {
+            return;
+        }
+        let enabled = {
+            let state = self.state.borrow();
+            let Some(adapter) = state.adapters.iter().find(|a| a.guid == guid) else {
+                return;
+            };
+            adapter.link == LinkState::Disabled
+        };
         let label = if enabled { "어댑터를 켜는 중" } else { "어댑터를 끄는 중" };
-        self.start(move |_| Command::SetEnabled { guid, enabled }, label);
+        self.start_for(guid, move |guid| Command::SetEnabled { guid, enabled }, label);
+    }
+
+    fn start_for(&self, guid: &str, command: impl FnOnce(String) -> Command, label: &str) {
+        if self.is_busy() {
+            return;
+        }
+        {
+            let mut state = self.state.borrow_mut();
+            if state.waiting_lease.as_deref() == Some(guid) {
+                state.waiting_lease = None;
+            }
+        }
+        self.app().set_pending_slot(-1);
+        self.set_busy(true);
+        self.status(Tone::Busy, label, None);
+        let _ = self.commands.send(command(guid.to_owned()));
     }
 
     fn start(&self, command: impl FnOnce(String) -> Command, label: &str) {
@@ -525,25 +618,28 @@ impl Controller {
             return;
         }
         let Some(guid) = self.state.borrow().current().map(|a| a.guid.clone()) else {
+            if !self.ui.window().is_visible() {
+                self.show_window();
+            }
             return self.status(Tone::Warn, "먼저 어댑터를 선택하세요", None);
         };
-        self.state.borrow_mut().waiting_lease = false;
-        self.app().set_pending_slot(-1);
-        self.set_busy(true);
-        self.status(Tone::Busy, label, None);
-        let _ = self.commands.send(command(guid));
+        self.start_for(&guid, command, label);
     }
 
     // ---- IP 적용 ----
 
     fn complete_subnet(&self) {
         let app = self.app();
-        if app.get_subnet().is_empty() {
+        let before = app.get_subnet();
+        if before.is_empty() {
             if app.get_ip().parse::<std::net::Ipv4Addr>().is_ok() {
                 app.set_subnet("255.255.255.0".into());
             }
-        } else if let Some(prefix @ 1..=31) = crate::model::parse_subnet(&app.get_subnet()) {
+        } else if let Some(prefix @ 1..=31) = crate::model::parse_subnet(&before) {
             app.set_subnet(mask_of(prefix).to_string().into());
+        }
+        if app.get_subnet() != before {
+            self.form_edited();
         }
     }
 
@@ -557,8 +653,7 @@ impl Controller {
             Ok(parsed) => {
                 self.clear_form_error();
                 let dns = DnsPlan::Replace(parsed.dns.clone());
-                self.app().set_pending_slot(-1);
-                self.submit(parsed, dns, None);
+                self.submit(parsed, dns, None, None);
             }
             Err(error) => {
                 self.app().set_bad_field(field_number(error.field));
@@ -572,14 +667,18 @@ impl Controller {
             return;
         }
         let Some(preset) = self.state.borrow().presets.get(slot).cloned() else { return };
-        match parse_form(&preset.ip_addr, &preset.subnet, &preset.gateway, [&preset.dns, ""]) {
+        match parse_form(
+            &preset.ip_addr,
+            &preset.subnet,
+            &preset.gateway,
+            [&preset.dns, &preset.dns2],
+        ) {
             Ok(parsed) => {
                 let dns = match parsed.dns.is_empty() {
                     true => DnsPlan::Keep,
                     false => DnsPlan::Replace(parsed.dns.clone()),
                 };
-                self.app().set_pending_slot(slot as i32);
-                self.submit(parsed, dns, Some(preset_name(&preset, slot)));
+                self.submit(parsed, dns, Some(preset_name(&preset, slot)), Some(slot));
             }
             Err(error) => {
                 self.show_window();
@@ -588,13 +687,27 @@ impl Controller {
         }
     }
 
-    fn submit(&self, parsed: ParsedForm, dns: DnsPlan, preset_name: Option<String>) {
+    fn submit(
+        &self,
+        parsed: ParsedForm,
+        dns: DnsPlan,
+        preset_name: Option<String>,
+        preset_slot: Option<usize>,
+    ) {
         let outside = parsed.gateway_outside_subnet;
         let Some(guid) = self.state.borrow().current().map(|a| a.guid.clone()) else {
+            if !self.ui.window().is_visible() {
+                self.show_window();
+            }
             return self.status(Tone::Warn, "먼저 어댑터를 선택하세요", None);
         };
-        let request =
-            ApplyRequest { guid, plan: parsed.plan(dns), preset_name, ignore_conflict: false };
+        let request = ApplyRequest {
+            guid,
+            plan: parsed.plan(dns),
+            preset_name,
+            preset_slot,
+            ignore_conflict: false,
+        };
         if outside {
             self.ask(
                 "게이트웨이가 다른 대역에 있습니다",
@@ -609,9 +722,12 @@ impl Controller {
 
     fn send_request(&self, request: ApplyRequest) {
         let label = format!("{} 적용하는 중", request.plan.ip);
-        let slot = self.app().get_pending_slot();
-        self.start(move |_| Command::Apply(request), &label);
-        self.app().set_pending_slot(slot);
+        let slot = request.preset_slot.map_or(-1, |s| s as i32);
+        let guid = request.guid.clone();
+        self.start_for(&guid, move |_| Command::Apply(request), &label);
+        if self.is_busy() {
+            self.app().set_pending_slot(slot);
+        }
     }
 
     fn ask(&self, title: &str, body: &str, accept: &str, request: ApplyRequest) {
@@ -634,6 +750,9 @@ impl Controller {
     // ---- 프리셋 ----
 
     fn open_editor(&self, slot: usize, error: Option<FieldError>) {
+        if self.is_busy() {
+            return;
+        }
         let Some(preset) = self.state.borrow().presets.get(slot).cloned() else { return };
         let app = self.app();
         app.set_edit_slot(slot as i32);
@@ -645,6 +764,7 @@ impl Controller {
         });
         app.set_edit_gateway(preset.gateway.into());
         app.set_edit_dns(preset.dns.into());
+        app.set_edit_dns2(preset.dns2.into());
         self.show_editor_error(error);
         app.set_dialog(Dialog::Preset);
     }
@@ -662,20 +782,25 @@ impl Controller {
         app.set_edit_subnet(form.subnet.into());
         app.set_edit_gateway(form.gateway.into());
         app.set_edit_dns(form.dns1.into());
+        app.set_edit_dns2(form.dns2.into());
         self.show_editor_error(None);
     }
 
     fn save_editor(&self) {
+        if self.is_busy() {
+            return;
+        }
         let app = self.app();
         let slot = app.get_edit_slot() as usize;
         let (ip, subnet) = (app.get_edit_ip(), app.get_edit_subnet());
-        let (gateway, dns) = (app.get_edit_gateway(), app.get_edit_dns());
+        let (gateway, dns, dns2) =
+            (app.get_edit_gateway(), app.get_edit_dns(), app.get_edit_dns2());
         let name = app.get_edit_name().trim().to_owned();
-        let blank = [&ip, &gateway, &dns].iter().all(|t| t.trim().is_empty());
+        let blank = [&ip, &gateway, &dns, &dns2].iter().all(|t| t.trim().is_empty());
         let preset = if blank {
             Preset { name, ..Default::default() }
         } else {
-            match parse_form(&ip, &subnet, &gateway, [&dns, ""]) {
+            match parse_form(&ip, &subnet, &gateway, [&dns, &dns2]) {
                 Ok(parsed) => preset_from(name, &parsed),
                 Err(error) => return self.show_editor_error(Some(error)),
             }
@@ -685,10 +810,13 @@ impl Controller {
     }
 
     fn fill_preset(&self, slot: usize) {
+        if self.is_busy() {
+            return;
+        }
         let form = Form::of(self.state.borrow().current());
         let name =
             self.state.borrow().presets.get(slot).map(|p| p.name.clone()).unwrap_or_default();
-        match parse_form(&form.ip, &form.subnet, &form.gateway, [&form.dns1, ""]) {
+        match parse_form(&form.ip, &form.subnet, &form.gateway, [&form.dns1, &form.dns2]) {
             Ok(parsed) => self.store_preset(
                 slot,
                 preset_from(name, &parsed),
@@ -699,6 +827,9 @@ impl Controller {
     }
 
     fn store_preset(&self, slot: usize, preset: Preset, done: String) {
+        if self.is_busy() {
+            return;
+        }
         let mut presets = self.state.borrow().presets.clone();
         let Some(target) = presets.get_mut(slot) else { return };
         *target = preset;
@@ -869,6 +1000,24 @@ fn preset_name(preset: &Preset, slot: usize) -> String {
     }
 }
 
+fn preset_matches(preset: &Preset, config: &crate::model::Ipv4Config) -> bool {
+    if preset.is_empty() || config.dhcp {
+        return false;
+    }
+    let Ok(parsed) =
+        parse_form(&preset.ip_addr, &preset.subnet, &preset.gateway, [&preset.dns, &preset.dns2])
+    else {
+        return false;
+    };
+    if config.usable_ip() != Some(parsed.ip)
+        || config.prefix != parsed.prefix
+        || config.gateway != parsed.gateway
+    {
+        return false;
+    }
+    parsed.dns.is_empty() || config.dns == parsed.dns
+}
+
 fn preset_from(name: String, parsed: &ParsedForm) -> Preset {
     Preset {
         name,
@@ -876,6 +1025,7 @@ fn preset_from(name: String, parsed: &ParsedForm) -> Preset {
         subnet: mask_of(parsed.prefix).to_string(),
         gateway: parsed.gateway.map(|g| g.to_string()).unwrap_or_default(),
         dns: parsed.dns.first().map(|d| d.to_string()).unwrap_or_default(),
+        dns2: parsed.dns.get(1).map(|d| d.to_string()).unwrap_or_default(),
     }
 }
 
@@ -893,5 +1043,51 @@ fn elapsed_label(elapsed: Duration) -> String {
     match elapsed.as_millis() {
         ms @ 0..=999 => format!("{ms} ms"),
         _ => format!("{:.1}초", elapsed.as_secs_f64()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Ipv4Config;
+
+    #[test]
+    fn preset_matches_checks_ip_mask_gateway_and_optional_dns() {
+        let cfg = Ipv4Config {
+            ip: "192.168.0.10".parse().ok(),
+            prefix: 24,
+            gateway: "192.168.0.1".parse().ok(),
+            dns: vec!["1.1.1.1".parse().unwrap(), "8.8.8.8".parse().unwrap()],
+            dhcp: false,
+        };
+        let base = Preset {
+            name: "A".into(),
+            ip_addr: "192.168.0.10".into(),
+            subnet: "255.255.255.0".into(),
+            gateway: "192.168.0.1".into(),
+            dns: String::new(),
+            dns2: String::new(),
+        };
+        assert!(preset_matches(&base, &cfg));
+
+        let mut other_gw = base.clone();
+        other_gw.gateway = "192.168.0.254".into();
+        assert!(!preset_matches(&other_gw, &cfg));
+
+        let mut other_mask = base.clone();
+        other_mask.subnet = "255.255.0.0".into();
+        assert!(!preset_matches(&other_mask, &cfg));
+
+        let mut one_dns = base.clone();
+        one_dns.dns = "1.1.1.1".into();
+        assert!(!preset_matches(&one_dns, &cfg));
+
+        let mut two_dns = one_dns;
+        two_dns.dns2 = "8.8.8.8".into();
+        assert!(preset_matches(&two_dns, &cfg));
+
+        let mut dhcp_cfg = cfg;
+        dhcp_cfg.dhcp = true;
+        assert!(!preset_matches(&base, &dhcp_cfg));
     }
 }

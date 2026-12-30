@@ -13,6 +13,13 @@ export struct PresetItem {
     active: bool,
 }
 
+export struct TrayPresetItem {
+    slot: int,
+    name: string,
+    ip: string,
+    active: bool,
+}
+
 export struct Current {
     name: string,
     description: string,
@@ -70,6 +77,7 @@ export global App {
     in-out property <string> edit-subnet;
     in-out property <string> edit-gateway;
     in-out property <string> edit-dns;
+    in-out property <string> edit-dns2;
     in-out property <int> edit-bad-field;
     in-out property <string> edit-message;
 
@@ -95,6 +103,7 @@ export global App {
     callback edit-from-current;
 
     callback confirm-accepted;
+    callback confirm-cancelled;
     callback close-chosen(int, bool);
     callback set-theme(int);
     callback set-close-mode(int);

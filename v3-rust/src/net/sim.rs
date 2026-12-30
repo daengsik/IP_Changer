@@ -130,7 +130,7 @@ impl Net for SimNet {
         self.calls.lock().unwrap().push("renew".into());
     }
 
-    fn answers_ping(&self, ip: Ipv4Addr, _timeout: Duration) -> bool {
+    fn answers_ping(&self, _source: Ipv4Addr, ip: Ipv4Addr, _timeout: Duration) -> bool {
         self.calls.lock().unwrap().push(format!("ping {ip}"));
         self.occupied.lock().unwrap().contains(&ip)
     }

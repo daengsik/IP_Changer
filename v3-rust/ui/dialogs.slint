@@ -51,10 +51,10 @@ component PresetSheet inherits Sheet {
     init => { name.focus(); }
 
     Panel {
-        private property <length> cell: 50px;
-        height: 3 * self.cell;
+        private property <length> cell: 48px;
+        height: 4 * self.cell;
         background: transparent;
-        rules: [self.cell, 2 * self.cell];
+        rules: [self.cell, 2 * self.cell, 3 * self.cell];
         name := FieldCell {
             x: 0px;
             y: 0px;
@@ -94,7 +94,7 @@ component PresetSheet inherits Sheet {
         FieldCell {
             x: 0px;
             y: 2 * parent.cell;
-            width: parent.width / 2;
+            width: parent.width;
             height: parent.cell;
             label: "게이트웨이";
             placeholder: "없음";
@@ -105,14 +105,27 @@ component PresetSheet inherits Sheet {
             escaped => { root.dismissed(); }
         }
         FieldCell {
-            x: parent.width / 2;
-            y: 2 * parent.cell;
+            x: 0px;
+            y: 3 * parent.cell;
             width: parent.width / 2;
             height: parent.cell;
-            label: "DNS";
+            label: "기본 DNS";
             placeholder: "기존 DNS 유지";
             text <=> App.edit-dns;
             invalid: App.edit-bad-field == 4;
+            edited(value) => { self.text = App.clean(value); App.edit-bad-field = 0; App.edit-message = ""; }
+            accepted => { App.save-edit(); }
+            escaped => { root.dismissed(); }
+        }
+        FieldCell {
+            x: parent.width / 2;
+            y: 3 * parent.cell;
+            width: parent.width / 2;
+            height: parent.cell;
+            label: "보조 DNS";
+            placeholder: "없음";
+            text <=> App.edit-dns2;
+            invalid: App.edit-bad-field == 5;
             edited(value) => { self.text = App.clean(value); App.edit-bad-field = 0; App.edit-message = ""; }
             accepted => { App.save-edit(); }
             escaped => { root.dismissed(); }
@@ -140,7 +153,7 @@ component PresetSheet inherits Sheet {
 
 component ConfirmSheet inherits Sheet {
     title: App.dialog-title;
-    dismissed => { App.dialog = Dialog.none; }
+    dismissed => { App.dialog = Dialog.none; App.confirm-cancelled(); }
     init => { cancel.focus(); }
     Label { text: App.dialog-body; color: Theme.ink-soft; wrap: word-wrap; }
     HorizontalLayout {

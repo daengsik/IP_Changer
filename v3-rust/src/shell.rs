@@ -125,7 +125,7 @@ mod imp {
         let Some(hwnd) = hwnd(window) else { return };
         // COLORREF는 0x00BBGGRR 순서다. 값은 theme.slint의 rail, ink와 같다.
         let (caption, text) =
-            if dark { (0x0014_1210, 0x00F0_EFEC) } else { (0x00F4_F4F2, 0x001B_1916) };
+            if dark { (0x0014_1210, 0x00F0_EFEC) } else { (0x00F3_F3F1, 0x001B_1916) };
         for (attribute, value) in
             [(IMMERSIVE_DARK_MODE, u32::from(dark)), (CAPTION_COLOR, caption), (TEXT_COLOR, text)]
         {
@@ -157,7 +157,7 @@ mod imp {
             right: rect.x + rect.width as i32 - 40,
             bottom: rect.y + unsafe { GetSystemMetrics(SM_CYCAPTION) },
         };
-        rect.width >= 400
+        rect.width >= 380
             && rect.height >= 300
             && !unsafe { MonitorFromRect(&title, MONITOR_DEFAULTTONULL) }.is_null()
     }
