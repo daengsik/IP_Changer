@@ -1,4 +1,4 @@
-﻿    $ip = '__IP__'
+    $ip = '__IP__'
     $adpt = Get-NetAdapter -ErrorAction Stop | Where-Object { $_.InterfaceGuid -eq '__GUID__' }
     if (-not $adpt) { throw 'No MSFT_NetAdapter objects found' }
     $ifIdx = $adpt.ifIndex
